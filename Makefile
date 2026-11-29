@@ -2,7 +2,7 @@
 
 # 注入 steward version、steward-hook version 与 /api/version 输出的版本标识。两个 cmd 都是 package main，
 # 同一个 -X main.BuildCommit 对二者都生效。
-BUILD_COMMIT ?= $(shell git describe --always --dirty 2>/dev/null || echo dev)
+BUILD_COMMIT ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.BuildCommit=$(BUILD_COMMIT)
 
 build: web go notifier

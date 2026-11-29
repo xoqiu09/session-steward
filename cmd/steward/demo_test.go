@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -177,17 +178,19 @@ func TestDemoFirstProjectStructureFlowUsesExistingContracts(t *testing.T) {
 }
 
 type demoReadyWriter struct {
-	ready chan struct{}
-	once  sync.Once
+	ready  chan struct{}
+	once   sync.Once
+	output bytes.Buffer
 }
 
 func (w *demoReadyWriter) Write(p []byte) (int, error) {
+	n, err := w.output.Write(p)
 	w.once.Do(func() { close(w.ready) })
-	return len(p), nil
+	return n, err
 }
 
 func TestDemoServerStopsWithoutLeavingListener(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "demo")
+	dir := filepath.Join(t.TempDir(), "demo data")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	w := &demoReadyWriter{ready: make(chan struct{})}
@@ -245,5 +248,20 @@ func TestDemoServerStopsWithoutLeavingListener(t *testing.T) {
 	if conn, err := net.DialTimeout("tcp", configuration.Listen, time.Second); err == nil {
 		conn.Close()
 		t.Fatal("demo listener survived shutdown")
+	}
+	demoDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", "'\\''") + "'" }
+	want := "STEWARD_HOME=" + quote(demoDir) + " " + quote(binary) + " open"
+	// Read the captured output only after runDemo has returned.
+	got := w.output.String()
+	if !strings.Contains(got, "\n"+want+"\n") || strings.Contains(got, "浏览器会自动带登录凭据打开") {
+		t.Fatalf("--no-open should print the manual command %q without promising to open the browser, got:\n%s", want, got)
 	}
 }

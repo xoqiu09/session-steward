@@ -201,7 +201,8 @@ func runDemo(ctx context.Context, dir, listen string, launchBrowser bool, output
 	defer func() { stop(); <-stopped }()
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(instance.listener) }()
-	fmt.Fprintf(output, "合成演示已启动：%s\n三个示例项目、模拟进展；不安装 hooks、不读取真实会话、不启动 Agent。\n演示数据：%s\n按 Ctrl+C 停止；数据保留，重新运行会创建另一份新演示。\n上面的地址需要先登录；浏览器会自动带登录凭据打开。\n", panel, instance.dir)
+	fmt.Fprintf(output, "合成演示已启动：%s\n三个示例项目、模拟进展；不安装 hooks、不读取真实会话、不启动 Agent。\n演示数据：%s\n按 Ctrl+C 停止；数据保留，重新运行会创建另一份新演示。\n", panel, instance.dir)
+	printDemoBrowserInstructions(output, instance.dir, launchBrowser)
 	if launchBrowser {
 		login := base + "/login?t=" + url.QueryEscape(instance.server.PanelToken) + "&next=" + url.QueryEscape("/?view=town&world=1")
 		command := "open"
@@ -212,14 +213,7 @@ func runDemo(ctx context.Context, dir, listen string, launchBrowser bool, output
 		err := exec.CommandContext(openContext, command, login).Run()
 		cancelOpen()
 		if err != nil {
-			// Do not put the token URL in logs or terminal history.
-			binary, executableErr := os.Executable()
-			if executableErr != nil {
-				fmt.Fprintln(output, "浏览器未打开。请保持此终端运行，在另一终端指定上述 STEWARD_HOME，用当前 steward 程序执行 open。")
-			} else {
-				quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
-				fmt.Fprintf(output, "浏览器未打开。请保持此终端运行，在另一终端执行：\nSTEWARD_HOME=%s %s open\n它会打印并打开登录链接（含本次演示凭据，不要转发），进入后点顶部“小镇”。\n", quote(instance.dir), quote(binary))
-			}
+			printDemoBrowserInstructions(output, instance.dir, false)
 		}
 	}
 	err = <-served
@@ -227,4 +221,19 @@ func runDemo(ctx context.Context, dir, listen string, launchBrowser bool, output
 		err = nil
 	}
 	return err
+}
+
+func printDemoBrowserInstructions(output io.Writer, dir string, launchBrowser bool) {
+	if launchBrowser {
+		fmt.Fprintln(output, "上面的地址需要先登录；浏览器会自动带登录凭据打开。")
+		return
+	}
+	// Do not put the token URL in logs or terminal history.
+	binary, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(output, "浏览器未打开。请保持此终端运行，在另一终端把上面演示数据的路径设为 STEWARD_HOME，用当前 steward 程序执行 open。")
+		return
+	}
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
+	fmt.Fprintf(output, "浏览器未打开。请保持此终端运行，在另一终端执行：\nSTEWARD_HOME=%s %s open\n它会打印并打开登录链接（含本次演示凭据，不要转发），进入后点顶部“小镇”。\n", quote(dir), quote(binary))
 }
