@@ -22,10 +22,12 @@ func TestStaleWorkItemReviewKeepsStatusAndRuns(t *testing.T) {
 		name           string
 		returned       bool
 		deliveredAgain bool
+		criteriaEdited bool
 		status         string
 		management     bool
 	}{
 		{name: "accept_after_return", returned: true, status: "done"},
+		{name: "accept_after_criteria_edit", criteriaEdited: true, status: "done"},
 		{name: "accept_after_redelivery", returned: true, deliveredAgain: true, status: "done"},
 		{name: "return_after_new_delivery_with_same_time", deliveredAgain: true, status: "in_progress"},
 		{name: "abandon_after_redelivery", returned: true, deliveredAgain: true, status: "abandoned"},
@@ -89,6 +91,12 @@ func TestStaleWorkItemReviewKeepsStatusAndRuns(t *testing.T) {
 				deliver("second-delivery")
 				wantStatus = "review"
 			}
+			if tc.criteriaEdited {
+				if code, body := patch(`{"acceptance":"能打开，断网也能使用"}`); code != http.StatusOK {
+					t.Fatalf("修改验收条件失败：HTTP %d，%s", code, body)
+				}
+				wantStatus = "review"
+			}
 			before := read()
 			if got := before.WorkItems[0].Status; got != wantStatus {
 				t.Fatalf("错误的测试初始状态：得到 %s，预期 %s", got, wantStatus)
@@ -110,7 +118,7 @@ func TestStaleWorkItemReviewKeepsStatusAndRuns(t *testing.T) {
 				t.Fatal("第一轮交付没有版本")
 			}
 
-			if tc.deliveredAgain {
+			if tc.deliveredAgain || tc.criteriaEdited {
 				if code, body := patch(`{"status":"done"}`); code != http.StatusConflict {
 					t.Fatalf("未带交付版本的验收应被拒绝：HTTP %d，%s", code, body)
 				}
@@ -136,6 +144,55 @@ func TestStaleWorkItemReviewKeepsStatusAndRuns(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWorkItemAcceptanceCannotChangeCriteriaInSamePatch(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "review.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	ctx := context.Background()
+	c := core.New(st, nil)
+	at := seedCollectedSignal(t, c).Add(2 * time.Hour)
+	h := (&Server{Core: c, PanelToken: "pan"}).Handler()
+	patch := func(body string) *httptest.ResponseRecorder {
+		return liveDo(h, "PATCH", local, "/api/work-items/SIG-1", cookieName, "pan", body, true)
+	}
+	read := func() *core.Snapshot {
+		t.Helper()
+		s, err := c.Snapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if w := patch(`{"acceptance":"能打开"}`); w.Code != http.StatusOK {
+		t.Fatalf("设置验收条件失败：HTTP %d，%s", w.Code, w.Body)
+	}
+	e := collectedSignalEvent("criteria-delivery", event.KindDeliver, "hook", at)
+	if _, err := c.Ingest(ctx, &e); err != nil {
+		t.Fatal(err)
+	}
+	before := read()
+	item := before.WorkItems[0]
+	if item.Status != "review" || item.ReviewRevision == "" || len(before.Runs) != 1 || before.Runs[0].EndedAt != "" {
+		t.Fatal("测试需要待验收的工作项和正在进行的运行")
+	}
+	for _, action := range []string{`"status":"done"`, `"management":{"state":"accepted"}`} {
+		w := patch(fmt.Sprintf(`{%s,"expected_review_revision":%q,"acceptance":"能打开，断网也能使用"}`, action, item.ReviewRevision))
+		if w.Code != http.StatusConflict {
+			t.Errorf("同时修改条件并验收应返回 HTTP 409：得到 HTTP %d，%s", w.Code, w.Body)
+		}
+		after := read()
+		if after.WorkItems[0].Acceptance != item.Acceptance || after.WorkItems[0].Status != item.Status || !reflect.DeepEqual(after.Runs, before.Runs) {
+			t.Fatalf("被拒绝的请求改变了状态：条件=%q，状态=%q，运行结束于=%q",
+				after.WorkItems[0].Acceptance, after.WorkItems[0].Status, after.Runs[0].EndedAt)
+		}
+	}
+	if w := patch(fmt.Sprintf(`{"status":"done","expected_review_revision":%q,"acceptance":%q}`, item.ReviewRevision, item.Acceptance)); w.Code != http.StatusOK {
+		t.Fatalf("条件保持原值时应可验收：HTTP %d，%s", w.Code, w.Body)
 	}
 }
 

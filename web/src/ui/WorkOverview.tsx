@@ -1,11 +1,12 @@
 import type { Snapshot, WorkItem } from '../types'
 import { field } from '../brief'
 import { openApprovals, sessionsFor, ago } from '../model'
+import { approvalForItem } from '../workbench'
 import { attentionManaged, managementLabel } from '../workManagement'
 
 export function requestsForItem(snap: Snapshot, item: WorkItem) {
   const sessions = new Set(sessionsFor(snap, item.id).map(s => s.id))
-  return openApprovals(snap).filter(a => a.work_item_id ? a.work_item_id === item.id : a.session_id != null && sessions.has(a.session_id))
+  return openApprovals(snap).filter(a => approvalForItem(a, item.id, sessions))
 }
 
 export function nextActionFor(snap: Snapshot, item: WorkItem) {

@@ -121,9 +121,9 @@ func resolveField(rows []briefRow) *BriefField {
 
 // itemForSessionAt 按内容产生时的执行关系归属，区间为 [started_at, ended_at)。
 // 旧回报补发时不能使用会话当前的工作项。
-func itemForSessionAt(tx *sql.Tx, sid int64, at string) (string, error) {
+func itemForSessionAt(q interface{ QueryRow(string, ...any) *sql.Row }, sid int64, at string) (string, error) {
 	var item string
-	err := tx.QueryRow(`SELECT work_item_id FROM runs WHERE session_id=? AND started_at<=?
+	err := q.QueryRow(`SELECT work_item_id FROM runs WHERE session_id=? AND started_at<=?
 		AND (ended_at='' OR ended_at>?) AND outcome<>'attribution_reverted'
 		ORDER BY started_at DESC,id DESC LIMIT 1`, sid, at, at).Scan(&item)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -1,7 +1,7 @@
 import type { Approval, BriefField, Dep, ItemStatus, Session, Snapshot, WorkItem } from './types'
 import { briefMatches } from './brief'
 import { attentionManaged, managementLabel, awaitingAcceptance } from './workManagement'
-import { attentionCount, mergeGroups, organizeAttention, periodicView, queueLanes, repoLabel } from './workbench'
+import { approvalForItem, attentionCount, mergeGroups, organizeAttention, periodicView, queueLanes, repoLabel } from './workbench'
 
 export const itemStatusLabel: Record<ItemStatus, string> = {
   todo: '待开始',
@@ -106,8 +106,8 @@ function approvalSignal(approvals: Approval[]): Signal | undefined {
   return { label: '需关注', reason: a.preview || '疑似需要输入，尚未确认', tone: 'warn' }
 }
 
-export function sessionSignal(snap: Snapshot, s: Session): Signal {
-  const approval = approvalSignal(openApprovals(snap).filter((a) => a.session_id === s.id))
+export function sessionSignal(snap: Snapshot, s: Session, includeApprovals = true): Signal {
+  const approval = includeApprovals && approvalSignal(openApprovals(snap).filter((a) => a.session_id === s.id))
   if (approval) return approval
   if (s.freshness === 'history') return { label: '历史记录', reason: '未收到实时事件', tone: 'muted' }
   if (quietWithoutApproval(snap, s)) return { label: '无新活动', reason: '尚无新事件，不能据此判断卡死', tone: 'muted' }
@@ -131,7 +131,7 @@ export function locationBindingNotice(snap: Snapshot, s: Session): string {
 export function itemSignal(snap: Snapshot, w: WorkItem): Signal {
   const sessions = sessionsFor(snap, w.id)
   const ids = new Set(sessions.map((s) => s.id))
-  const approval = approvalSignal(openApprovals(snap).filter((a) => a.work_item_id === w.id || (a.session_id != null && ids.has(a.session_id))))
+  const approval = approvalSignal(openApprovals(snap).filter((a) => approvalForItem(a, w.id, ids)))
   if (approval) return approval
   if (attentionManaged(w)) return { label: managementLabel(w), reason: w.management?.note || '由你手动收起日常提醒，可在管理状态中恢复', tone: 'muted' }
   if (w.automatic_issue) return { label: '自动任务需检查', reason: w.automatic_issue, tone: 'warn' }
@@ -143,7 +143,7 @@ export function itemSignal(snap: Snapshot, w: WorkItem): Signal {
   if (!w.ready) return { label: '等上游', reason: `等待 ${w.waiting.join('、')}`, tone: 'warn' }
   if (w.status === 'blocked') return { label: '工作受阻', reason: '已标记阻塞；具体原因待补充', tone: 'danger' }
   if (w.status === 'review') return { label: '待你验收', reason: '检查交付和验收条件', tone: 'review' }
-  if (sessions.length) return sessionSignal(snap, sessions.find((s) => s.state === 'running' && s.freshness === 'live') ?? sessions[0])
+  if (sessions.length) return sessionSignal(snap, sessions.find((s) => s.state === 'running' && s.freshness === 'live') ?? sessions[0], false)
   return { label: w.status === 'todo' ? '待分配' : '暂无执行会话', reason: '关联一个会话后可查看执行 Agent 与运行状态', tone: 'muted' }
 }
 
@@ -172,9 +172,13 @@ export function reportedHandoffs(snap: Snapshot, w: WorkItem): ReportedHandoff[]
   return out.sort((a, b) => (a.owner.session_id ?? 0) - (b.owner.session_id ?? 0))
 }
 
+export function approvalWorkItemId(a: Approval, session?: Session): string | undefined {
+  return a.work_item_id || (a.kind === 'permission' ? session?.work_item_id : undefined) || undefined
+}
+
 export function approvalRepo(snap: Snapshot, a: Approval): number | null {
   const s = (snap.sessions ?? []).find((s) => s.id === a.session_id)
-  return a.repo_id ?? (snap.work_items ?? []).find((w) => w.id === (a.work_item_id || s?.work_item_id))?.repo_id ?? s?.repo_id ?? null
+  return a.repo_id ?? (snap.work_items ?? []).find((w) => w.id === approvalWorkItemId(a, s))?.repo_id ?? (a.kind === 'permission' ? s?.repo_id : null) ?? null
 }
 
 export function projectAttention(snap: Snapshot, repoId: number | null) {
@@ -199,8 +203,9 @@ export function attention(s: Snapshot) {
   const open = openApprovals(s)
   const by = (k: Approval['kind']) => open.filter((a) => a.kind === k)
   const { current: items, hidden } = periodicView(s)
-  const reported = items.flatMap((w) => reportedHandoffs(s, w)).filter((h) => !open.some((a) => a.kind === 'decision' && a.session_id === h.owner.session_id))
-  const features = featureHandoffs(s).filter(h => !hidden.has(h.contribution.work_item_id) && !open.some(a => ['permission', 'decision'].includes(a.kind) && a.session_id === h.contribution.session_id))
+  const reported = items.flatMap((w) => reportedHandoffs(s, w)).filter((h) => !open.some((a) => a.kind === 'decision' && a.session_id === h.owner.session_id && a.work_item_id === h.item.id))
+  const features = featureHandoffs(s).filter(h => !hidden.has(h.contribution.work_item_id) && !open.some(a =>
+    a.session_id === h.contribution.session_id && (a.kind === 'permission' || (a.kind === 'decision' && a.work_item_id === h.contribution.work_item_id))))
   return {
     features,
     permission: by('permission'),

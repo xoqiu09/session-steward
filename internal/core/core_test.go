@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -440,6 +441,199 @@ func TestAttentionDedupAndClose(t *testing.T) {
 	c.St.R().QueryRow(`SELECT COUNT(1) FROM approvals WHERE kind='attention' AND status='pending'`).Scan(&n)
 	if n != 0 {
 		t.Fatal("用户回复后提醒应关闭")
+	}
+}
+
+func TestQuestionsKeepOriginalWorkAfterSessionRebind(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantFirst string
+	}{
+		{"current", "DEMO-1"},
+		{"legacy_with_event_time", "DEMO-1"},
+		{"legacy_with_recoverable_event_time", "DEMO-1"},
+		{"legacy_without_event", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCore(t, nil)
+			ctx := context.Background()
+			now := time.Now().UTC()
+			c.St.Now = func() time.Time { return now }
+			if err := c.St.Tx(ctx, func(tx *sql.Tx) error {
+				_, err := tx.Exec(`INSERT INTO repos(id,name,common_dir,is_git,created_at) VALUES
+					(1,'synthetic A','/synthetic-a/.git',1,?),(2,'synthetic B','/repo/.git',1,?)`, c.St.NowTS(), c.St.NowTS())
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for i, id := range []string{"DEMO-1", "DEMO-2"} {
+				if err := c.CreateWorkItem(ctx, WorkItemInput{ID: id, Title: "Synthetic work " + id, RepoID: int64(i + 1)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkStored := func(preview, want string) {
+				t.Helper()
+				var got sql.NullString
+				if err := c.St.R().QueryRow(`SELECT work_item_id FROM approvals WHERE kind='decision' AND preview=?`, preview).Scan(&got); err != nil {
+					t.Fatal(err)
+				}
+				if !got.Valid || got.String != want {
+					t.Errorf("stored question owner for %q = %v, want %q", preview, got, want)
+				}
+			}
+			const session = "synthetic-rebound-session"
+			start, err := c.Ingest(ctx, ev(session, event.KindSessionStart, now))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.BindManual(ctx, start.SessionID, "DEMO-1"); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(time.Minute)
+			first := ev(session, event.KindAsk, now)
+			first.Text = "Which synthetic cover should work 1 use?"
+			mustIngest(t, c, first)
+			checkStored(first.Text, "DEMO-1")
+			if tc.name != "current" {
+				if err := c.St.Tx(ctx, func(tx *sql.Tx) error {
+					_, err := tx.Exec(`UPDATE approvals SET work_item_id=NULL WHERE kind='decision'`)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if tc.name == "legacy_with_recoverable_event_time" {
+					makeLegacyQuestion(t, c, "")
+				}
+				if tc.name == "legacy_without_event" {
+					makeLegacyQuestion(t, c, first.EventID)
+				}
+			}
+			now = now.Add(time.Minute)
+			if err := c.BindManual(ctx, start.SessionID, "DEMO-2"); err != nil {
+				t.Fatal(err)
+			}
+			check := func(want map[string]string) {
+				t.Helper()
+				snap, err := c.Snapshot(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := map[string]string{}
+				for _, a := range snap.Approvals {
+					if a.Kind == "decision" && a.Status == "pending" {
+						got[a.Preview] = ""
+						if a.WorkItemID != nil {
+							got[a.Preview] = *a.WorkItemID
+						}
+					}
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("pending question ownership = %v, want %v", got, want)
+				}
+			}
+			check(map[string]string{first.Text: tc.wantFirst})
+			now = now.Add(time.Minute)
+			second := ev(session, event.KindAsk, now)
+			second.Text = "Which synthetic draft should work 2 use?"
+			mustIngest(t, c, second)
+			checkStored(second.Text, "DEMO-2")
+			check(map[string]string{first.Text: tc.wantFirst, second.Text: "DEMO-2"})
+			projects, err := c.Projects(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[int64]int{}
+			for _, project := range projects {
+				got[project.ID] = project.Pending
+			}
+			want := map[int64]int{1: 1, 2: 1}
+			if tc.wantFirst == "" {
+				want[1] = 0
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("project pending counts = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestPromptOnlyAnswersQuestionsForItsWorkItem(t *testing.T) {
+	for _, order := range []string{"in_order", "legacy_question", "late_question", "late_reply"} {
+		t.Run(order, func(t *testing.T) {
+			c := newCore(t, nil)
+			ctx := context.Background()
+			now := time.Now().UTC()
+			c.St.Now = func() time.Time { return now }
+			for _, id := range []string{"DEMO-1", "DEMO-2"} {
+				if err := c.CreateWorkItem(ctx, WorkItemInput{ID: id, Title: id}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const session = "synthetic-question-reply"
+			start, err := c.Ingest(ctx, ev(session, event.KindSessionStart, now))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.BindManual(ctx, start.SessionID, "DEMO-1"); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(time.Minute)
+			first := ev(session, event.KindAsk, now)
+			first.Text = "Question for A"
+			firstReply := ev(session, event.KindPrompt, now.Add(time.Second))
+			if order != "late_question" {
+				mustIngest(t, c, first)
+			}
+			if order == "legacy_question" {
+				makeLegacyQuestion(t, c, "")
+				if err := c.St.Tx(ctx, func(tx *sql.Tx) error {
+					_, err := tx.Exec(`UPDATE approvals SET work_item_id=NULL`)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now = now.Add(time.Minute)
+			if err := c.BindManual(ctx, start.SessionID, "DEMO-2"); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(time.Minute)
+			second := ev(session, event.KindAsk, now)
+			second.Text = "Question for B"
+			secondReply := ev(session, event.KindPrompt, now.Add(time.Second))
+			mustIngest(t, c, second)
+			if order == "late_reply" {
+				mustIngest(t, c, firstReply)
+			} else {
+				mustIngest(t, c, secondReply)
+			}
+			if order == "late_question" {
+				mustIngest(t, c, first)
+			}
+			check := func(preview, wantStatus, wantReason string) {
+				t.Helper()
+				var status, reason string
+				err := c.St.R().QueryRow(`SELECT status, close_reason FROM approvals WHERE preview=?`, preview).Scan(&status, &reason)
+				if err != nil || status != wantStatus || reason != wantReason {
+					t.Errorf("%q status=%q reason=%q err=%v, want %q %q", preview, status, reason, err, wantStatus, wantReason)
+				}
+			}
+			if order == "late_reply" {
+				check(first.Text, "cancelled", "user_replied")
+				check(second.Text, "pending", "")
+			} else {
+				check(first.Text, "pending", "")
+				check(second.Text, "cancelled", "user_replied")
+			}
+			if order == "late_question" {
+				replayed := ev(session, event.KindAsk, second.OccurredAt.Add(500*time.Millisecond))
+				replayed.Text = "A delayed question for B"
+				mustIngest(t, c, replayed)
+				var count int
+				if err := c.St.R().QueryRow(`SELECT COUNT(*) FROM approvals WHERE preview=?`, replayed.Text).Scan(&count); err != nil || count != 0 {
+					t.Errorf("already answered question for B was recreated: count=%d err=%v", count, err)
+				}
+			}
+		})
 	}
 }
 

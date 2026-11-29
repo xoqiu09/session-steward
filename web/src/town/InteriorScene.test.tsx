@@ -51,6 +51,22 @@ describe('项目室内', () => {
     expect(html).toContain('还有 4 项未摆上工作台')
     expect(html).not.toMatch(/允许本次|已处理|标记完成/)
   })
+
+  it('会话改绑后，问题仍显示在原工作项所属项目的白板', () => {
+    const model = buildTown({
+      ...snap,
+      repos: [...snap.repos!, { ...snap.repos![0], id: 2, name: 'second-repo' }],
+      work_items: [...items, fakeItem({ id: 'W-2', repo_id: 2, title: '第二个项目的工作项', status: 'in_progress' })],
+      sessions: [{ ...snap.sessions![0], repo_id: 2, work_item_id: 'W-2' }],
+      approvals: [
+        fakeApproval({ id: 'old-question', kind: 'decision', status: 'pending', session_id: 7, work_item_id: 'W-1', repo_id: null, preview: '原项目的问题' }),
+        fakeApproval({ id: 'unknown-question', kind: 'attention', status: 'pending', session_id: 7, work_item_id: null, repo_id: null, preview: '归属未知的问题' }),
+      ],
+    }, now)
+    const board = (repo: number) => renderToStaticMarkup(<InteriorScene b={model.buildings.find(b => b.repo?.id === repo)!} model={model} selected={null} highlight={null} onSelect={() => {}} />)
+    expect(board(1)).toContain('待决定：原项目的问题')
+    expect(board(2)).not.toMatch(/待决定：原项目的问题|待决定：归属未知的问题/)
+  })
 })
 
 describe('项目室内 · 核心功能面板', () => {

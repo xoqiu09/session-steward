@@ -263,6 +263,9 @@ func (c *Core) Snapshot(ctx context.Context) (*Snapshot, error) {
 			rows.Close()
 			return nil, err
 		}
+		if w.Status == "review" {
+			w.ReviewRevision = reviewRevision(w.ReviewRevision, w.Acceptance)
+		}
 		if w.MergeState == "merged" && evidence != "" {
 			_ = json.Unmarshal([]byte(evidence), &w.MergeEvidence)
 		}
@@ -352,6 +355,9 @@ func (c *Core) Snapshot(ctx context.Context) (*Snapshot, error) {
 	}
 	snap.Approvals = append(snap.Approvals, readApprovals(rows)...)
 	rows.Close()
+	if err := restoreQuestionWorkItems(tx, snap.Approvals); err != nil {
+		return nil, err
+	}
 	rows, err = tx.Query(`SELECT id,session_id,fingerprint,status,plan,work_item_id,run_id,automatic,created_item,created_at,decided_at FROM attributions ORDER BY created_at DESC,id LIMIT 2000`)
 	if err != nil {
 		return nil, err

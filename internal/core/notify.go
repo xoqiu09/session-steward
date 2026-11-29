@@ -105,21 +105,29 @@ func (n *Notifier) Pending(ctx context.Context) ([]Alert, error) {
 		}
 		return "未关联条目"
 	}
-	rows, err := db.QueryContext(ctx, `SELECT a.id,a.kind,a.work_item_id,a.session_id,COALESCE(r.work_item_id,'') FROM approvals a
-		LEFT JOIN runs r ON r.session_id=a.session_id AND r.ended_at=''
+	rows, err := db.QueryContext(ctx, `SELECT a.id,a.kind,a.work_item_id,a.session_id,COALESCE(r.work_item_id,''),
+		COALESCE(json_extract(a.payload,'$.occurred_at'),'') FROM approvals a
+		LEFT JOIN runs r ON a.kind='permission' AND r.session_id=a.session_id AND r.ended_at=''
 		WHERE a.status='pending' AND a.created_at>? AND ((a.kind='permission' AND a.handleable=1) OR a.kind='decision')`, n.since)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		var id, kind, runItem string
+		var id, kind, runItem, occurredAt string
 		var item sql.NullString
 		var sid sql.NullInt64
-		if err := rows.Scan(&id, &kind, &item, &sid, &runItem); err != nil {
+		if err := rows.Scan(&id, &kind, &item, &sid, &runItem, &occurredAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		if !item.Valid || item.String == "" {
+			if kind == "decision" && sid.Valid {
+				runItem, _, err = questionOccurrence(db, id, sid.Int64, "", occurredAt)
+				if err != nil {
+					rows.Close()
+					return nil, err
+				}
+			}
 			item = sql.NullString{String: runItem, Valid: runItem != ""}
 		}
 		title := "需要你：工具权限"

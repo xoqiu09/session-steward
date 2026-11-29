@@ -31,14 +31,21 @@ type ProjectInfo struct {
 }
 
 func (c *Core) Projects(ctx context.Context) ([]ProjectInfo, error) {
-	rows, err := c.St.R().QueryContext(ctx, `SELECT r.id,r.name,r.common_dir,r.is_git,r.target_ref,COALESCE(m.v,''),
+	tx, err := c.St.R().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT r.id,r.name,r.common_dir,r.is_git,r.target_ref,COALESCE(m.v,''),
 	 (SELECT COUNT(*) FROM work_items w WHERE w.repo_id=r.id AND w.status NOT IN ('done','abandoned')),
 	 (SELECT COUNT(*) FROM sessions s WHERE s.repo_id=r.id),
 	 (SELECT COUNT(*) FROM sessions s WHERE s.repo_id=r.id AND s.data_source='live' AND s.state IN ('running','waiting_permission')),
 	 (SELECT COUNT(*) FROM approvals a LEFT JOIN sessions s ON s.id=a.session_id
 	  LEFT JOIN work_items w ON w.id=COALESCE(NULLIF(a.work_item_id,''),
-	   (SELECT work_item_id FROM runs WHERE session_id=s.id AND ended_at='' ORDER BY id DESC LIMIT 1))
-	  WHERE a.status='pending' AND COALESCE(a.repo_id,w.repo_id,s.repo_id)=r.id), COALESCE(t.v,''),
+	   CASE WHEN a.kind NOT IN ('decision','attention') THEN
+	    (SELECT work_item_id FROM runs WHERE session_id=s.id AND ended_at='' ORDER BY id DESC LIMIT 1) END)
+	  WHERE a.status='pending' AND COALESCE(a.repo_id,w.repo_id,
+	   CASE WHEN a.kind NOT IN ('decision','attention') THEN s.repo_id END)=r.id), COALESCE(t.v,''),
 	 (SELECT COUNT(*) FROM project_features f WHERE f.repo_id=r.id),
 	 EXISTS(SELECT 1 FROM meta s WHERE s.k='project_structure:'||r.id)
 	 FROM repos r LEFT JOIN meta m ON m.k='repo_archive:'||r.id
@@ -69,16 +76,65 @@ func (c *Core) Projects(ctx context.Context) ([]ProjectInfo, error) {
 		return nil, err
 	}
 	rows.Close()
-	activity, err := repoActivities(c.St.R())
+	legacyCounts, err := legacyQuestionProjectCounts(tx)
+	if err != nil {
+		return nil, err
+	}
+	activity, err := repoActivities(tx)
 	if err != nil {
 		return nil, err
 	}
 	now := c.St.Now()
 	for i := range out {
+		out[i].Pending += legacyCounts[out[i].ID]
 		a := activity[out[i].ID]
 		out[i].Activity, out[i].LastActivityAt = a.tier(now), a.Last
 	}
 	return out, nil
+}
+
+func legacyQuestionProjectCounts(tx *sql.Tx) (map[int64]int, error) {
+	rows, err := tx.Query(`SELECT id,session_id,COALESCE(json_extract(payload,'$.occurred_at'),'')
+		FROM approvals WHERE status='pending' AND kind IN ('decision','attention')
+		AND session_id IS NOT NULL AND NULLIF(work_item_id,'') IS NULL AND repo_id IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := map[int64]int{}
+	for rows.Next() {
+		var id, at string
+		var sid int64
+		if err := rows.Scan(&id, &sid, &at); err != nil {
+			return nil, err
+		}
+		item, askedAt, err := questionOccurrence(tx, id, sid, "", at)
+		if err != nil {
+			return nil, err
+		}
+		if askedAt == "" {
+			continue
+		}
+		var repo sql.NullInt64
+		if item != "" {
+			err = tx.QueryRow(`SELECT repo_id FROM work_items WHERE id=?`, item).Scan(&repo)
+		} else {
+			// A session-only question can count for a project when the original
+			// event confirms the same directory as the session's recorded location.
+			err = tx.QueryRow(`SELECT CASE WHEN COUNT(*)=1 AND MIN(json_extract(e.body,'$.cwd'))=s.cwd
+				AND s.cwd<>'' THEN s.repo_id END
+				FROM sessions s JOIN events e ON e.session_id=s.id
+				WHERE s.id=? AND e.occurred_at=? AND e.received_at=(SELECT created_at FROM approvals WHERE id=?)
+				AND e.kind IN ('ask','stop','notify_input','tool_pre')`, sid, askedAt, id).Scan(&repo)
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if repo.Valid {
+			counts[repo.Int64]++
+		}
+	}
+	return counts, rows.Err()
 }
 
 func (c *Core) ArchiveProjects(ctx context.Context, ids []int64, archived bool) error {

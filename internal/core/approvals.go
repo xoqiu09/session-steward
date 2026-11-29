@@ -69,59 +69,142 @@ func insertApprovalID(tx *sql.Tx, a approvalRow, now string) (string, error) {
 	return id, store.Touch(tx, now, "approval", id)
 }
 
-// upsertAttention 为同一 session 合并重复的决策/提醒条目。
+// upsertAttention 为同一会话和工作项合并重复的决策/提醒条目。
 func upsertAttention(tx *sql.Tx, sid int64, kind, preview string, payload map[string]any, occurredAt, now string) error {
-	answered, err := hasReplyAtOrAfter(tx, sid, occurredAt)
+	item, err := itemForSessionAt(tx, sid, occurredAt)
+	if err != nil {
+		return err
+	}
+	answered, err := hasReplyAtOrAfter(tx, sid, item, occurredAt)
 	if err != nil || answered {
 		return err
 	}
 	payload["occurred_at"] = occurredAt
-	var id, previousAt, createdAt string
-	err = tx.QueryRow(`SELECT id, COALESCE(json_extract(payload,'$.occurred_at'),''), created_at FROM approvals
-		WHERE session_id=? AND kind=? AND status='pending'
-		AND COALESCE(json_extract(payload,'$.source'),'')<>'native_user_input' LIMIT 1`, sid, kind).Scan(&id, &previousAt, &createdAt)
-	if err == nil {
-		if previousAt == "" {
-			previousAt, err = legacyQuestionTime(tx, id)
-			if err != nil {
-				return err
-			}
-			if previousAt == "" {
-				previousAt = createdAt
-			}
-		}
+	id, previousAt, err := pendingQuestionFor(tx, sid, kind, item, false)
+	if err != nil {
+		return err
+	}
+	if id != "" {
 		if occurredAt < previousAt {
 			return nil
 		}
 		// Keep the card ID for notification links and deduplication.
 		payload["question_id"] = newID("q")
 		p, _ := json.Marshal(payload)
-		_, err = tx.Exec(`UPDATE approvals SET preview=?, payload=?, created_at=? WHERE id=?`, preview, string(p), now, id)
+		_, err = tx.Exec(`UPDATE approvals SET work_item_id=?, preview=?, payload=?, created_at=? WHERE id=?`, nullStr(item), preview, string(p), now, id)
 		if err == nil {
 			err = store.Touch(tx, now, "approval", id)
 		}
 		return err
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	// 高置信求助出现时，同 session 的低置信提醒被它取代
+	// 高置信求助只取代同一会话和工作项的较早提醒。
 	if kind == "decision" {
-		tx.Exec(`UPDATE approvals SET status='cancelled', close_reason='superseded', closed_at=? WHERE session_id=? AND kind='attention' AND status='pending'`, now, sid)
+		id, at, err := pendingQuestionFor(tx, sid, "attention", item, false)
+		if err != nil {
+			return err
+		}
+		if id != "" && at <= occurredAt {
+			if _, err = tx.Exec(`UPDATE approvals SET status='cancelled', close_reason='superseded', closed_at=? WHERE id=?`, now, id); err != nil {
+				return err
+			}
+		}
 	}
-	return insertApproval(tx, approvalRow{kind: kind, sessionID: sid, preview: preview, payload: payload}, now)
+	return insertApproval(tx, approvalRow{kind: kind, sessionID: sid, workItem: item, preview: preview, payload: payload}, now)
 }
 
-func hasReplyAtOrAfter(tx *sql.Tx, sid int64, at string) (bool, error) {
-	var answered bool
-	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM events WHERE session_id=? AND kind='prompt' AND occurred_at>=?)`, sid, at).Scan(&answered)
-	return answered, err
+func pendingQuestionFor(tx *sql.Tx, sid int64, kind, item string, native bool) (string, string, error) {
+	rows, err := tx.Query(`SELECT id, COALESCE(json_extract(payload,'$.occurred_at'),''), COALESCE(work_item_id,'') FROM approvals
+		WHERE session_id=? AND kind=? AND status='pending' AND (work_item_id=? OR work_item_id IS NULL)
+		AND (COALESCE(json_extract(payload,'$.source'),'')='native_user_input')=?`, sid, kind, item, native)
+	if err != nil {
+		return "", "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, at, owner string
+		if err := rows.Scan(&id, &at, &owner); err != nil {
+			return "", "", err
+		}
+		owner, at, err = questionOccurrence(tx, id, sid, owner, at)
+		if err != nil {
+			return "", "", err
+		}
+		if at != "" && owner == item {
+			return id, at, nil
+		}
+	}
+	return "", "", rows.Err()
+}
+
+type questionHistory interface {
+	Query(string, ...any) (*sql.Rows, error)
+	QueryRow(string, ...any) *sql.Row
+}
+
+func questionOccurrence(q questionHistory, id string, sid int64, item, at string) (string, string, error) {
+	if at == "" {
+		var err error
+		at, err = legacyQuestionTime(q, id)
+		if err != nil || at == "" {
+			return "", "", err
+		}
+	}
+	if item != "" {
+		return item, at, nil
+	}
+	item, err := itemForSessionAt(q, sid, at)
+	return item, at, err
+}
+
+func restoreQuestionWorkItems(q questionHistory, approvals []Approval) error {
+	for i := range approvals {
+		a := &approvals[i]
+		if a.WorkItemID != nil || a.SessionID == nil || (a.Kind != "decision" && a.Kind != "attention") {
+			continue
+		}
+		var details struct {
+			OccurredAt string `json:"occurred_at"`
+		}
+		if err := json.Unmarshal(a.Payload, &details); err != nil {
+			return err
+		}
+		item, _, err := questionOccurrence(q, a.ID, *a.SessionID, "", details.OccurredAt)
+		if err != nil {
+			return err
+		}
+		if item != "" {
+			a.WorkItemID = &item
+		}
+	}
+	return nil
+}
+
+func hasReplyAtOrAfter(tx *sql.Tx, sid int64, item, at string) (bool, error) {
+	rows, err := tx.Query(`SELECT occurred_at FROM events WHERE session_id=? AND kind='prompt' AND occurred_at>=?`, sid, at)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var repliedAt string
+		if err := rows.Scan(&repliedAt); err != nil {
+			return false, err
+		}
+		replyItem, err := itemForSessionAt(tx, sid, repliedAt)
+		if err != nil {
+			return false, err
+		}
+		if replyItem == item {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // Legacy questions used the receipt time of the event that created or last updated the row.
 // Recover the event time only when a single event agrees with the stored question.
-func legacyQuestionTime(tx *sql.Tx, id string) (string, error) {
-	rows, err := tx.Query(`SELECT e.occurred_at, e.body, a.kind, a.preview, a.tool_name, a.fingerprint, a.payload
+func legacyQuestionTime(q questionHistory, id string) (string, error) {
+	rows, err := q.Query(`SELECT e.occurred_at, e.body, a.kind, a.preview, a.tool_name, a.fingerprint, a.payload
 		FROM approvals a JOIN events e ON e.session_id=a.session_id AND e.received_at=a.created_at
 		WHERE a.id=? AND e.kind IN ('ask','stop','notify_input','tool_pre')`, id)
 	if err != nil {
@@ -169,38 +252,38 @@ func legacyQuestionTime(tx *sql.Tx, id string) (string, error) {
 }
 
 func closeRepliedQuestions(tx *sql.Tx, sid int64, at, now string) error {
-	if _, err := tx.Exec(`UPDATE approvals SET status='cancelled', close_reason='user_replied', closed_at=?
-		WHERE session_id=? AND kind IN ('attention','decision') AND status='pending'
-		AND NULLIF(json_extract(payload,'$.occurred_at'),'') <= ?`, now, sid, at); err != nil {
-		return err
-	}
-	rows, err := tx.Query(`SELECT id FROM approvals WHERE session_id=? AND kind IN ('attention','decision') AND status='pending'
-		AND COALESCE(json_extract(payload,'$.occurred_at'),'')=''`, sid)
+	item, err := itemForSessionAt(tx, sid, at)
 	if err != nil {
 		return err
 	}
-	var legacyIDs []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		legacyIDs = append(legacyIDs, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	rows, err := tx.Query(`SELECT id, COALESCE(work_item_id,''), COALESCE(json_extract(payload,'$.occurred_at'),'') FROM approvals
+		WHERE session_id=? AND kind IN ('attention','decision') AND status='pending'
+		AND (work_item_id=? OR work_item_id IS NULL)
+		AND COALESCE(json_extract(payload,'$.occurred_at'),'') <= ?`, sid, item, at)
+	if err != nil {
 		return err
 	}
-	for _, id := range legacyIDs {
-		askedAt, err := legacyQuestionTime(tx, id)
+	defer rows.Close()
+	var answeredIDs []string
+	for rows.Next() {
+		var id, owner, askedAt string
+		if err := rows.Scan(&id, &owner, &askedAt); err != nil {
+			return err
+		}
+		owner, askedAt, err = questionOccurrence(tx, id, sid, owner, askedAt)
 		if err != nil {
 			return err
 		}
-		if askedAt != "" && askedAt <= at {
-			if _, err := tx.Exec(`UPDATE approvals SET status='cancelled', close_reason='user_replied', closed_at=? WHERE id=?`, now, id); err != nil {
-				return err
-			}
+		if askedAt != "" && askedAt <= at && owner == item {
+			answeredIDs = append(answeredIDs, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range answeredIDs {
+		if _, err := tx.Exec(`UPDATE approvals SET status='cancelled', close_reason='user_replied', closed_at=? WHERE id=?`, now, id); err != nil {
+			return err
 		}
 	}
 	return nil

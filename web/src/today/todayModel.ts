@@ -2,7 +2,7 @@ import { informationGap } from '../signals'
 import type { Approval, BriefField, Snapshot, WorkItem } from '../types'
 import { field } from '../brief'
 import { attentionManaged } from '../workManagement'
-import { itemSignal, scopedAttention, sessionBuckets, type ReportedHandoff } from '../model'
+import { approvalWorkItemId, itemSignal, scopedAttention, sessionBuckets, type ReportedHandoff } from '../model'
 import { deliverySummary } from '../ui/runDeskModel'
 import { mergeGroups, periodicView, queueLanes, repoLabel, type MergeGroup } from '../workbench'
 
@@ -94,7 +94,7 @@ export function buildToday(snap: Snapshot, lastSeen: string): Today {
   const lanes = queueLanes(q, snap.now)
   const items = snap.work_items ?? []
   const byId = (id?: string | null) => (id ? items.find((w) => w.id === id) : undefined)
-  const sessionItem = (a: Approval) => a.work_item_id || (snap.sessions ?? []).find((s) => s.id === a.session_id)?.work_item_id || undefined
+  const sessionItem = (a: Approval) => approvalWorkItemId(a, snap.sessions?.find((s) => s.id === a.session_id))
   const repoOf = (id?: string) => repoLabel(snap, byId(id)?.repo_id ?? null)
 
   const decide: DecideRow[] = []

@@ -1,6 +1,10 @@
 import type { Approval, FeatureContribution, ProjectFeature, Snapshot, WorkItem } from './types'
 import type { ReportedHandoff } from './model'
 
+export function approvalForItem(a: Approval, itemId: string, sessionIds: ReadonlySet<number>): boolean {
+  return a.work_item_id ? a.work_item_id === itemId : a.kind === 'permission' && a.session_id != null && sessionIds.has(a.session_id)
+}
+
 // Only explicitly recurring titles and the built-in memory maintenance family are folded.
 // Similar business task titles, different branches, and live/blocked rounds remain separate.
 export function recurringKey(w: WorkItem): string | null {
@@ -27,7 +31,7 @@ export function periodicView(snap: Snapshot, items: WorkItem[] = snap.work_items
     rounds.sort((a, b) => reportedAt(b).localeCompare(reportedAt(a)) || b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))
     for (const w of rounds.slice(1)) {
       const sessionIds = new Set((snap.sessions ?? []).filter(s => s.work_item_id === w.id).map(s => s.id))
-      const request = (snap.approvals ?? []).some(a => ['pending', 'decided'].includes(a.status) && ['permission', 'decision', 'merge'].includes(a.kind) && (a.work_item_id ? a.work_item_id === w.id : a.session_id != null && sessionIds.has(a.session_id)))
+      const request = (snap.approvals ?? []).some(a => ['pending', 'decided'].includes(a.status) && ['permission', 'decision', 'merge'].includes(a.kind) && approvalForItem(a, w.id, sessionIds))
       const active = (snap.sessions ?? []).some(s => sessionIds.has(s.id) && s.freshness === 'live' && s.data_source === 'live' && ['running', 'waiting_permission'].includes(s.state))
       if (['review', 'done', 'abandoned'].includes(w.status) && !active && !request) history.push(w)
     }

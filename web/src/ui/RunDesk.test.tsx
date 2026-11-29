@@ -65,6 +65,15 @@ describe('运行台状态映射', () => {
     expect(runs.find(r => r.sessionId === 88)?.state).toBe('requested')
     expect(runs.find(r => r.sessionId === 87)?.state).toBe('unknown')
   })
+  it('only shows a reused session waiting for questions about this work item', () => {
+    const question = { ...synthSnapshot.approvals![0], kind: 'decision', status: 'pending', session_id: 88 } as const
+    const run = (workItemID: string | null) => currentRuns({
+      ...synthSnapshot, approvals: [{ ...question, work_item_id: workItemID }],
+    }, item).find(r => r.sessionId === 88)
+    expect(run('SYN-13')).toMatchObject({ state: 'running', statusLabel: '运行中' })
+    expect(run(null)).toMatchObject({ state: 'running', statusLabel: '运行中' })
+    expect(run(item.id)).toMatchObject({ state: 'requested', statusLabel: '待你决定' })
+  })
   it('does not borrow a newer approval target warning for an older checked candidate', () => {
     const snap = { ...synthSnapshot, merge_jobs: synthSnapshot.merge_jobs!.map(j => ({ ...j, approval_id: 'missing-old-approval' })) }
     expect(candidateOf(snap, item)?.target?.moved).toBe(false)

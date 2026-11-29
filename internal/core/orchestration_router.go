@@ -96,10 +96,13 @@ func (c *Core) orchEligibility(ctx context.Context, item, revision string) (Orch
 	}
 	// Never restart an existing unmanaged task from main and silently lose its context.
 	var sourceBranch, assignedBranch string
-	if e := c.St.R().QueryRowContext(ctx, `SELECT w.branch,COALESCE((SELECT m.branch FROM orchestration_assignments a JOIN managed_sessions m ON m.id=a.managed_id WHERE a.work_item_id=w.id),'') FROM work_items w WHERE w.id=?`, item).Scan(&sourceBranch, &assignedBranch); e != nil {
+	var assignedRepo sql.NullInt64
+	if e := c.St.R().QueryRowContext(ctx, `SELECT w.branch,COALESCE(m.branch,''),m.repo_id FROM work_items w
+		LEFT JOIN orchestration_assignments a ON a.work_item_id=w.id
+		LEFT JOIN managed_sessions m ON m.id=a.managed_id WHERE w.id=?`, item).Scan(&sourceBranch, &assignedBranch, &assignedRepo); e != nil {
 		return m, "", e
 	}
-	if distinctBranch(sourceBranch) && sourceBranch != assignedBranch {
+	if (assignedRepo.Valid && assignedRepo.Int64 != repo) || (distinctBranch(sourceBranch) && sourceBranch != assignedBranch) {
 		return m, "handoff_required", nil
 	}
 	var priorUnmanaged int

@@ -99,6 +99,9 @@ func (c *Core) SnapshotAt(ctx context.Context, at time.Time) (*Snapshot, error) 
 		snap.Approvals = append(snap.Approvals, a)
 	}
 	rows.Close()
+	if err := restoreQuestionWorkItems(r, snap.Approvals); err != nil {
+		return nil, err
+	}
 
 	// 会话：那一刻之前最后一条事件
 	type last struct{ kind, at string }
