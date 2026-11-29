@@ -44,7 +44,7 @@ export function TownFeaturePanel({ b, features, structure, writeable = false, on
   return <section className="town-house-features town-project-room" aria-label={`${b.name} 项目结构`} onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()} onWheel={e => e.stopPropagation()}>
     <div className="town-house-features-head">项目结构</div>
     <div className="town-house-features-counts">{document ? `${document.groups.length} 类用途 · ` : ''}{all.length} 项功能</div>
-    <div className="town-house-features-counts">你已确认 {all.filter(f => f.accepted).length} · Agent 自报通过 {all.filter(f => f.reportedPassed).length}（未经你确认）</div>
+    <div className="town-house-features-counts">你已确认 {all.filter(f => f.accepted).length} · Agent 自报通过 {all.filter(f => f.reportedPassed && !f.accepted).length}（未经你确认）</div>
     <div className="town-room-tabs" ref={tabs} role="tablist" aria-label="项目阅读方式">
       {TABS.map((t, i) => <button type="button" key={t.id} role="tab" id={`${id}-${t.id}`} aria-controls={`${id}-panel`} aria-selected={tab === t.id} tabIndex={tab === t.id ? 0 : -1} onClick={() => setTab(t.id)} onKeyDown={e => {
         const n = e.key === 'ArrowRight' ? (i + 1) % TABS.length : e.key === 'ArrowLeft' ? (i + TABS.length - 1) % TABS.length : e.key === 'Home' ? 0 : e.key === 'End' ? TABS.length - 1 : -1
