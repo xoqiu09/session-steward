@@ -147,12 +147,32 @@ func TestAttributionPriority(t *testing.T) {
 	if runs != 0 {
 		t.Fatal("分支推断不应直接绑定")
 	}
+	checkMain := func(after string) {
+		t.Helper()
+		snap, err := c.Snapshot(ctx)
+		if err != nil || len(snap.Sessions) != 1 {
+			t.Fatalf("应有一个会话，得到 %+v，错误 %v", snap, err)
+		}
+		s := snap.Sessions[0]
+		if s.Branch != "main" || s.SuggestedWorkItem != "" || s.WorkItemID != "" {
+			t.Errorf("%s，会话应在 main 且无建议或绑定，实际分支 %q，建议 %q，绑定 %q", after, s.Branch, s.SuggestedWorkItem, s.WorkItemID)
+		}
+	}
+	prompt := ev("s4", event.KindPrompt, now.Add(2*time.Second))
+	prompt.Branch = "main"
+	mustIngest(t, c, prompt)
+	checkMain("切换到 main 后")
+	late := ev("s4", event.KindToolPost, now.Add(time.Second))
+	late.Branch = "feat/QM-2-thing"
+	mustIngest(t, c, late)
+	checkMain("旧分支事件迟到后")
+
 	// 人工绑定 QM-1
 	if err := c.BindManual(ctx, r.SessionID, "QM-1"); err != nil {
 		t.Fatal(err)
 	}
 	// prompt 标签不能覆盖人工绑定
-	p := ev("s4", event.KindPrompt, now.Add(time.Second))
+	p := ev("s4", event.KindPrompt, now.Add(3*time.Second))
 	p.WorkTag = "QM-3"
 	c.Ingest(ctx, p)
 	var item string
@@ -166,6 +186,76 @@ func TestAttributionPriority(t *testing.T) {
 	c.St.R().QueryRow(`SELECT outcome FROM runs WHERE work_item_id='QM-1'`).Scan(&oldOutcome)
 	if oldOutcome != "handed_off" {
 		t.Fatalf("旧 run 应标记转交: %s", oldOutcome)
+	}
+}
+
+func TestAttributionUpdatesBranchWithoutCwd(t *testing.T) {
+	c := newCore(t, nil)
+	ctx := context.Background()
+	if err := c.CreateWorkItem(ctx, WorkItemInput{ID: "QM-2", Title: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	start := ev("branch-only", event.KindSessionStart, now)
+	start.Branch = "feat/QM-2-thing"
+	mustIngest(t, c, start)
+
+	check := func(branch, suggestion string) Session {
+		t.Helper()
+		snap, err := c.Snapshot(ctx)
+		if err != nil || len(snap.Sessions) != 1 {
+			t.Fatalf("应有一个会话，得到 %+v，错误 %v", snap, err)
+		}
+		s := snap.Sessions[0]
+		if s.Branch != branch || s.SuggestedWorkItem != suggestion || s.WorkItemID != "" {
+			t.Errorf("期望分支 %q、建议 %q、无绑定，实际分支 %q、建议 %q、绑定 %q", branch, suggestion, s.Branch, s.SuggestedWorkItem, s.WorkItemID)
+		}
+		var storedSuggestion string
+		if err := c.St.R().QueryRow(`SELECT suggested_work_item FROM sessions WHERE id=?`, s.ID).Scan(&storedSuggestion); err != nil {
+			t.Fatal(err)
+		}
+		if storedSuggestion != suggestion {
+			t.Errorf("分支 %q 的库内建议应为 %q，实际 %q", branch, suggestion, storedSuggestion)
+		}
+		return s
+	}
+	before := check(start.Branch, "QM-2")
+	prompt := ev(start.SessionID, event.KindPrompt, now.Add(2*time.Second))
+	prompt.Cwd, prompt.Branch = "", "main"
+	mustIngest(t, c, prompt)
+	after := check("main", "")
+	if after.Cwd != before.Cwd || after.Worktree != before.Worktree || after.RepoID == nil || before.RepoID == nil || *after.RepoID != *before.RepoID {
+		t.Error("只带分支的消息应保留原目录、工作树和项目")
+	}
+	late := ev(start.SessionID, event.KindToolPost, now.Add(time.Second))
+	late.Branch = start.Branch
+	mustIngest(t, c, late)
+	check("main", "")
+}
+
+func TestSnapshotHidesStaleBranchSuggestion(t *testing.T) {
+	c := newCore(t, nil)
+	ctx := context.Background()
+	if err := c.CreateWorkItem(ctx, WorkItemInput{ID: "QM-2", Title: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	start := ev("legacy-suggestion", event.KindSessionStart, time.Now())
+	start.Branch = "feat/QM-2-thing"
+	mustIngest(t, c, start)
+	// 模拟旧版本切分支后留下的建议，直接读取面板，不发送新事件。
+	if err := c.St.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE sessions SET branch='main' WHERE provider_session_id=?`, start.SessionID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := c.Snapshot(ctx)
+	if err != nil || len(snap.Sessions) != 1 {
+		t.Fatalf("应有一个会话，得到 %+v，错误 %v", snap, err)
+	}
+	s := snap.Sessions[0]
+	if s.Branch != "main" || s.SuggestedWorkItem != "" || s.WorkItemID != "" {
+		t.Errorf("旧记录应在 main 且无建议或绑定，实际分支 %q、建议 %q、绑定 %q", s.Branch, s.SuggestedWorkItem, s.WorkItemID)
 	}
 }
 

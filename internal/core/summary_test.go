@@ -125,6 +125,42 @@ func TestBranchedSummaryBecomesStaleWhenOwnerHandlesDelivery(t *testing.T) {
 	}
 }
 
+func TestBranchedSummaryPreservesUserHandoffHeading(t *testing.T) {
+	dir := gitInit(t)
+	const branch = "fix/synthetic"
+	git(t, dir, "branch", branch)
+	c := newCore(t, gitLocator{})
+	ctx := context.Background()
+	const item = "SYN-1"
+	const acceptance = "检查导入结果\n## 接手方式\n复核导入日志"
+	if err := c.CreateWorkItem(ctx, WorkItemInput{ID: item, Title: "合成摘要任务", Branch: branch, RepoPath: dir, Acceptance: acceptance}); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Minute)
+	claim := ev("s1", event.KindClaim, at)
+	claim.Cwd, claim.WorkTag = dir, item
+	mustIngest(t, c, claim)
+	report := ev("s1", event.KindReport, at.Add(time.Second))
+	report.Cwd, report.Brief = dir, map[string]string{"blocker": "导入失败，等待修复"}
+	mustIngest(t, c, report)
+	c.SummaryCmd = []string{"synthetic-llm"}
+	c.SummaryRepos = []string{"synthetic"}
+	var input string
+	c.SummaryRun = func(_ context.Context, _ []string, in string) (string, error) {
+		input = in
+		return "导入待修复", nil
+	}
+	if _, err := c.GenerateSummary(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(input, acceptance) || !strings.Contains(input, "导入失败，等待修复") {
+		t.Error("摘要材料应保留完整的验收条件和后面的卡点")
+	}
+	if strings.Count(input, "\n## 接手方式\n") > 1 || strings.Contains(input, "进展用 steward-hook report 回报") {
+		t.Error("摘要材料不应包含系统追加的接手说明")
+	}
+}
+
 func TestSummaryWithoutBranchTracksFeatureChanges(t *testing.T) {
 	c := newCore(t, nil)
 	ctx := context.Background()

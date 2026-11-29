@@ -101,8 +101,8 @@ func (c *Core) summaryBasis(ctx context.Context, item string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// 去掉面向接手 Agent 的说明段落，只留材料
-	if i := strings.Index(pkg, "\n## 接手方式"); i >= 0 {
+	// 去掉末尾追加的接手说明，前面的材料可能包含同名标题。
+	if i := strings.LastIndex(pkg, "\n## 接手方式\n"); i >= 0 {
 		pkg = pkg[:i]
 	}
 	return pkg, nil

@@ -44,20 +44,21 @@ func (c *Core) attribute(tx *sql.Tx, sid int64, e *event.Event, now string) erro
 			return bindRun(tx, sid, e.WorkTag, "tag", store.TS(e.OccurredAt), now)
 		}
 	}
-	// 没有有效绑定时，用分支名生成建议
-	if e.Branch != "" {
-		if g := GuessFromBranch(e.Branch); g != "" && itemExists(tx, g) {
-			var cur string
-			tx.QueryRow(`SELECT work_item_id FROM runs WHERE session_id=? AND ended_at='' LIMIT 1`, sid).Scan(&cur)
-			sugg := ""
-			if cur == "" {
-				sugg = g
-			}
-			_, err := tx.Exec(`UPDATE sessions SET suggested_work_item=? WHERE id=?`, sugg, sid)
-			return err
+	// 用会话已记录的分支更新建议，避免迟到事件恢复旧建议。
+	var branch string
+	if err := tx.QueryRow(`SELECT branch FROM sessions WHERE id=?`, sid).Scan(&branch); err != nil {
+		return err
+	}
+	sugg := ""
+	if g := GuessFromBranch(branch); g != "" && itemExists(tx, g) {
+		var cur string
+		tx.QueryRow(`SELECT work_item_id FROM runs WHERE session_id=? AND ended_at='' LIMIT 1`, sid).Scan(&cur)
+		if cur == "" {
+			sugg = g
 		}
 	}
-	return nil
+	_, err := tx.Exec(`UPDATE sessions SET suggested_work_item=? WHERE id=? AND suggested_work_item<>?`, sugg, sid, sugg)
+	return err
 }
 
 func itemExists(tx *sql.Tx, id string) bool {
