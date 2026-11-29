@@ -12,7 +12,7 @@
 
 > **v0.3.0-rc.17 公开试用版** · macOS 13+（Apple 芯片 / Intel）· 中文界面 · 数据只留在本机、无遥测、不需要账号。这是预发布，欢迎在 [Issues](https://github.com/xoqiu09/session-steward/issues) 告诉我哪里卡住了。
 >
-> 接入自己的项目需要 Claude Code 或 Codex。没有安装这两个工具也可以[直接看演示](#先用演示数据看一眼)，用三个虚构项目体验。打开「示例-阅读站」，可以看到 Agent 已交付的任务正等你验收。
+> 上图展示七个合成项目。[实际启动的演示](#先用演示数据看一眼)会显示三个虚构项目：示例-阅读站、示例-发布清单、示例-素材册。打开「示例-阅读站」，可以看到 Agent 已交付的任务正等你验收。接入自己的项目需要 Claude Code 或 Codex，运行演示无需安装它们。
 
 [核对演示结果](docs/DEMO.zh-CN.md#会看到什么)。给素材册保存目录后，任务和验收状态应保持原样。
 
@@ -93,7 +93,7 @@ SS 的出发点就是多 Agent 并行：
 <details>
 <summary>想自己从源码打包 App</summary>
 
-需要 `git`、Go 1.26.5 及以上，以及 Xcode 命令行工具（`xcode-select --install`）。前端已经构建好放在仓库里，不需要 Node。
+需要 `git`、Go 1.26.5 及以上，以及 Xcode 命令行工具（`xcode-select --install`）。首次编译需要联网下载 Go 依赖，依赖已缓存时可离线构建。前端已经构建好放在仓库里，不需要 Node。
 
 ```sh
 git clone https://github.com/xoqiu09/session-steward
@@ -112,7 +112,7 @@ sh scripts/build-app.sh
 "/Applications/Session Steward.app/Contents/MacOS/steward" demo
 ```
 
-从源码运行需要 Go 1.26.5+（前端已构建并提交，不需要 Node）：
+从源码运行需要 Go 1.26.5+。首次编译需要联网下载 Go 依赖，依赖已缓存时可离线构建。前端已构建并提交，不需要 Node。
 
 ```sh
 go build -o bin/steward ./cmd/steward
@@ -129,7 +129,15 @@ bin/steward demo
 
 演示复用原有结构与状态接口，但不读取真实会话、不安装 hooks、不调用模型、不启动真实 Agent，也不修改 `~/.steward`。进度和验证结果都是合成状态，操作只影响这份演示库。
 
-按 Ctrl+C 停止。数据目录会打印在终端并保留给你复核；再次运行会创建另一份新演示。只启动、不打开浏览器可用 `bin/steward demo --no-open`。自定义新目录、结束方式与旧脚本兼容说明见[演示说明](docs/DEMO.zh-CN.md)。
+按 Ctrl+C 停止。数据目录会打印在终端并保留给你复核；再次运行会创建另一份新演示。源码版可用 `bin/steward demo --no-open` 只启动服务。要查看小镇，保持演示运行，在另一终端执行提示中的命令。
+
+如果用 v0.3.0-rc.17 App 执行 `demo --no-open`，请保持演示运行，把引号内的占位文字换成启动终端显示的“演示数据”目录，再在另一终端执行：
+
+```sh
+STEWARD_HOME='终端显示的演示数据目录' "/Applications/Session Steward.app/Contents/MacOS/steward" open
+```
+
+打开浏览器后点顶部“小镇”。自定义新目录、结束方式与旧脚本兼容说明见[演示说明](docs/DEMO.zh-CN.md)。
 
 ## 用起来
 
@@ -261,6 +269,10 @@ Agent 用 `steward-hook features` 按稳定的功能 ID 回报每项核心功能
 - 截图。截图前确认里面没有不想公开的项目名或内容，**不要贴登录链接、token、`~/.steward` 下的文件或对话全文**。
 
 ## 开发
+
+先准备 Go 1.26.5+。Go 测试需要能在本机监听 `127.0.0.1` 的端口。在 macOS 上，`make build` 还要用 Xcode 命令行工具构建通知助手。
+
+前端构建和测试可用 Node.js 22.12.0 或更新的 22.x，与 CI 一致。首次执行 `make test` 或单独运行前端命令前，先执行 `(cd web && npm ci)` 安装依赖。
 
 ```sh
 make build     # 在 web/ 里 npm ci && npm run build，再 go build（注入版本号）
