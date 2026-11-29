@@ -8,11 +8,11 @@
 
 [下载 App](https://github.com/xoqiu09/session-steward/releases/tag/v0.3.0-rc.17) · [先看演示](#先用演示数据看一眼) · [首次使用](docs/FIRST-USE.zh-CN.md) · [完整手册](docs/GUIDE.zh-CN.md) · [设计笔记](docs/DESIGN-NOTES.zh-CN.md) · [演示视频分镜](docs/DEMO-VIDEO.zh-CN.md) · [English](README.en.md) · MIT
 
-![微缩庭园画风下的小镇全景：七栋房子是七个项目，中央广场上有告示栏、验收台和派活台；全部为合成演示数据](docs/images/town.jpg)
+![微缩庭园画风下的小镇全景。六栋房子代表虚构项目，另有一间居民小屋。中央广场上有告示栏、验收台和派活台。全部为合成数据。](docs/images/town.jpg)
 
 > **v0.3.0-rc.17 公开试用版** · macOS 13+（Apple 芯片 / Intel）· 中文界面 · 数据只留在本机、无遥测、不需要账号。这是预发布，欢迎在 [Issues](https://github.com/xoqiu09/session-steward/issues) 告诉我哪里卡住了。
 >
-> 上图展示七个合成项目。[实际启动的演示](#先用演示数据看一眼)会显示三个虚构项目：示例-阅读站、示例-发布清单、示例-素材册。打开「示例-阅读站」，可以看到 Agent 已交付的任务正等你验收。接入自己的项目需要 Claude Code 或 Codex，运行演示无需安装它们。
+> 上图展示六个合成项目。[实际启动的演示](#先用演示数据看一眼)会显示三个虚构项目：示例-阅读站、示例-发布清单、示例-素材册。打开「示例-阅读站」，可以看到 Agent 已交付的任务正等你验收。接入自己的项目需要 Claude Code 或 Codex，运行演示无需安装它们。
 
 [核对演示结果](docs/DEMO.zh-CN.md#会看到什么)。给素材册保存目录后，任务和验收状态应保持原样。
 
@@ -294,4 +294,14 @@ sh scripts/build-app.sh   # 打包 App 到 dist-app/
 
 ## English
 
-See [README.en.md](README.en.md). The App UI is currently Chinese-only; an English UI for the first screens is planned.
+Session Steward is a Mac app for developers who run several Claude Code or Codex sessions at once. It brings questions, permission requests and work ready for review into one queue. Only you can mark the work as accepted.
+
+I set the requirements and acceptance criteria and directed Claude Code and Codex during development. A few friends and I use the app to manage our coding sessions.
+
+The screenshot shows six fictional projects. The demo starts with three. It contains no real user data and makes no model calls. An automated check compares task and acceptance records before and after someone saves a project outline.
+
+In a separate prototype test on a fictional project, Codex completed two turns in the same session. After a service restart, it resumed the task and submitted its work for review.
+
+The app is in maintenance mode. Its interface is in Chinese.
+
+See the [full English guide](README.en.md).

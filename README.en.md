@@ -2,15 +2,21 @@
 
 > **Project status**　Session Steward is complete and in maintenance mode. Feature development has ended, and the app remains [available to download and use](https://github.com/xoqiu09/session-steward/releases/tag/v0.3.0-rc.17).
 
-**Running several Claude Code and Codex sessions at once? Put them in a little town.**
+Session Steward is a Mac app for developers who run several Claude Code or Codex sessions at once. It brings questions, permission requests and work ready for review into one queue. Only you can mark the work as accepted.
 
-Every project is a house. Every agent session is a worker at its door. Permission requests and questions get pinned to the board in the town square, and finished deliveries grow into ripe vegetables in the garden. Instead of flipping through a dozen terminals, one glance tells you **who is doing what, what is stuck, and whose move it is next.**
+I set the requirements and acceptance criteria and directed Claude Code and Codex during development. A few friends and I use the app to manage our coding sessions.
+
+The screenshot shows six fictional projects. The demo starts with three. It contains no real user data and makes no model calls. An automated check compares task and acceptance records before and after someone saves a project outline.
+
+In a separate prototype test on a fictional project, Codex completed two turns in the same session. After a service restart, it resumed the task and submitted its work for review.
+
+The app is in maintenance mode. Its interface is in Chinese.
 
 [Download the App](https://github.com/xoqiu09/session-steward/releases/tag/v0.3.0-rc.17) · [Try the demo](#try-the-demo-first) · [Design notes (Chinese)](docs/DESIGN-NOTES.zh-CN.md) · [Video storyboard (Chinese)](docs/DEMO-VIDEO.zh-CN.md) · [中文说明](README.md) · MIT
 
-![The town in the Miniature Garden style: seven houses are seven projects; the central square holds the decision board, the acceptance desk and the dispatch desk. All data is synthetic.](docs/images/town.jpg)
+![The town in the Miniature Garden style. Six houses represent fictional projects, and the residents share a cottage. The central square holds the decision board, the acceptance desk and the dispatch desk. All data is synthetic.](docs/images/town.jpg)
 
-> **v0.3.0-rc.17 public trial** · macOS 13+ (Apple silicon / Intel) · **Chinese UI for now** · local-only, no telemetry, no account · requires Claude Code or Codex. This is a pre-release; please tell us where you got stuck in [Issues](https://github.com/xoqiu09/session-steward/issues).
+> **v0.3.0-rc.17 public trial** · macOS 13+ (Apple silicon / Intel) · **Chinese UI for now** · local-only, no telemetry, no account · the demo runs without Claude Code or Codex. This is a pre-release; please tell us where you got stuck in [Issues](https://github.com/xoqiu09/session-steward/issues).
 
 ## Why
 
@@ -34,7 +40,7 @@ SS doesn't write code for you, and it doesn't make decisions for you. It does on
 ## Built for multi-agent work
 
 - **Many agents, many projects, one screen.** Claude Code and Codex (desktop or CLI) register their own tasks, report progress and deliver results through hooks. Each agent gets its own workshop in a project; when work is handed off between them, a little cart carries the work item across.
-- **Dispatch desk (local Codex).** Hand a task to the Codex on this machine from the town square. Each task gets its own branch and worktree; anything Codex wants to run still waits for your decision.
+- **Dispatch desk (local Codex).** Hand a task to the Codex on this machine from the town square. Each task gets its own branch and worktree; you can approve or deny supported requests in the app.
 - **Bounded background follow-up (experimental, off by default).** Give a work item a goal, a turn budget and a deadline, and SS can queue follow-up input for the responsible Codex worker and run read-only checks. It never approves tool permissions for you and never treats an agent's report as acceptance.
 - **Humans step in only when needed.** Everything that needs you is counted the same way everywhere: formal requests, items an agent handed to you, deliveries awaiting review, and stalled work.
 
@@ -42,7 +48,7 @@ SS doesn't write code for you, and it doesn't make decisions for you. It does on
 
 ## Install in three steps
 
-You need macOS 13+ and Claude Code or Codex (either one, desktop or CLI).
+To track your own sessions, you need macOS 13 or later and either Claude Code or Codex.
 
 1. **Download** `Session-Steward_v0.3.0-rc.17_macOS_arm64.app.zip` (Apple silicon) or `…_amd64.app.zip` (Intel) from the [release page](https://github.com/xoqiu09/session-steward/releases/tag/v0.3.0-rc.17), unzip, and drag **Session Steward** into Applications.
 2. **First launch.** The App is not yet signed or notarized by Apple, so macOS will stop it once:
@@ -54,7 +60,7 @@ You need macOS 13+ and Claude Code or Codex (either one, desktop or CLI).
      xattr -dr com.apple.quarantine "/Applications/Session Steward.app"
      ```
 
-   Signing needs a paid Apple Developer account; it will come once enough people are trying SS, together with in-app updates.
+   To update the app, download the new version from the [releases page](https://github.com/xoqiu09/session-steward/releases).
 3. **Follow the onboarding and click "安装 hooks 并开始" (install hooks and start).** It tells you which two files it changes (`~/.claude/settings.json` and `~/.codex/hooks.json`), backs them up first, and only adds Steward's own entries. Codex users also need to trust the new hooks in Codex.
 
 Then start a Claude Code or Codex session and give it some work. A house and a worker appear in the town.
