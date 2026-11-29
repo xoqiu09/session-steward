@@ -372,12 +372,15 @@ func (c *Core) applyEvent(tx *sql.Tx, sid int64, e *event.Event, now string, can
 		if event.NativeInputTool(e.Source.Provider, e.ToolName) {
 			return upsertNativeInput(tx, sid, e, now)
 		}
-		var native int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM approvals WHERE session_id=? AND kind='decision'
-			AND status='pending' AND json_extract(payload,'$.source')='native_user_input'`, sid).Scan(&native); err != nil {
+		item, err := itemForSessionAt(tx, sid, occ)
+		if err != nil {
 			return err
 		}
-		if native > 0 {
+		native, _, err := pendingQuestionFor(tx, sid, "decision", item, true)
+		if err != nil {
+			return err
+		}
+		if native != "" {
 			break // notification must not overwrite a call-scoped native question
 		}
 		if err := upsertAttention(tx, sid, "decision", nz(e.Preview, "Agent 请求输入"), map[string]any{"source": e.Reason, "confidence": "high"}, occ, now); err != nil {
@@ -394,7 +397,7 @@ func (c *Core) applyEvent(tx *sql.Tx, sid int64, e *event.Event, now string, can
 			}
 		}
 	case event.KindPrompt:
-		// 只关闭同会话里发生时间不晚于这条回复的提问和提醒。
+		// 只关闭同会话、同工作项里发生时间不晚于这条回复的提问和提醒。
 		if err := closeRepliedQuestions(tx, sid, occ, now); err != nil {
 			return err
 		}

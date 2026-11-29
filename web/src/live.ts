@@ -1,7 +1,7 @@
 import type { ManagedSession, Session, Snapshot, WorkItem } from './types'
 import { field } from './brief'
 import { attentionManaged } from './workManagement'
-import { groupByRepo, scopedAttention, type Group } from './model'
+import { approvalWorkItemId, groupByRepo, scopedAttention, type Group } from './model'
 import { queueCount } from './Queue'
 import { orderedProjects, PROJECT_RECENT_MS } from './projectActivity'
 import { periodicView, queueLanes } from './workbench'
@@ -85,7 +85,7 @@ export function resolveDeepLink(snap: Snapshot, d: Deep): { kind: 'item'; id: st
   const a = (snap.approvals ?? []).find((x) => x.id === d.id)
   if (!a) return null
   const s = (snap.sessions ?? []).find((x) => x.id === a.session_id)
-  const item = a.work_item_id || s?.work_item_id
+  const item = approvalWorkItemId(a, s)
   if (item) return { kind: 'item', id: item }
   return a.session_id != null ? { kind: 'session', id: a.session_id } : null
 }

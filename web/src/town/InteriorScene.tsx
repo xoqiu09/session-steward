@@ -127,7 +127,13 @@ export function InteriorScene({ b, model, selected, highlight, onSelect, changed
   const shown = placed.map((x) => x.w)
   const more = zones ? zones.reduce((n, z) => n + z.more, 0) : single!.more
   const spotOf = new Map(placed.map((x) => [x.w.id, x.s]))
-  const approvals = model.pendingApprovals.filter((a) => (b.repo && a.repo_id === b.repo.id) || b.characters.some((c) => c.session.id === a.session_id))
+  const approvals = model.pendingApprovals.filter((a) => {
+    if (a.kind === 'decision' || a.kind === 'attention') {
+      if (a.work_item_id) return b.items.some((w) => w.id === a.work_item_id)
+      return b.repo != null && a.repo_id === b.repo.id
+    }
+    return (b.repo != null && a.repo_id === b.repo.id) || b.characters.some((c) => c.session.id === a.session_id)
+  })
   const failed = b.parcels.filter((p) => p.phase === 'failed')
 
   // 小人：有工作台的站在台前，没有的在门口休息区（分区时在自己那一区的前面）。

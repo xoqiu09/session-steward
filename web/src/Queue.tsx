@@ -10,7 +10,7 @@ import { BriefStamp } from './BriefStamp'
 import { MergeGate } from './P1'
 import { HistoryItems } from './HistoryItems'
 import { attentionCount, periodicView, queueLanes, repoLabel, type AdviceGroup, type MergeGroup, type ReviewGroup } from './workbench'
-import { ago, approvalRepo, approvalStatusLabel, itemSignal, itemStatusLabel, scopedAttention, sessionName } from './model'
+import { ago, approvalRepo, approvalStatusLabel, approvalWorkItemId, itemSignal, itemStatusLabel, scopedAttention, sessionName } from './model'
 import { shownNo } from './hub/ids'
 
 function sessionOf(s: Snapshot, id: number | null) {
@@ -30,7 +30,7 @@ const WHY: Record<Approval['kind'], [string, string]> = {
 
 function Context({ a, snap }: { a: Approval; snap: Snapshot }) {
   const s = sessionOf(snap, a.session_id)
-  const item = (snap.work_items ?? []).find((w) => w.id === (a.work_item_id || s?.work_item_id))
+  const item = (snap.work_items ?? []).find((w) => w.id === approvalWorkItemId(a, s))
   const own = item && s && item.brief?.by_session ? { ...item, brief: item.brief.by_session[String(s.id)] } : item
   const p = own && field(own, 'progress')
   const [why, usual] = WHY[a.kind]
@@ -45,8 +45,10 @@ function Context({ a, snap }: { a: Approval; snap: Snapshot }) {
 
 function WorkName({ a, snap }: { a: Approval; snap: Snapshot }) {
   const s = sessionOf(snap, a.session_id)
-  const item = (snap.work_items ?? []).find((w) => w.id === (a.work_item_id || s?.work_item_id))
-  return <div className="approval-work"><strong>{item?.title || (s ? sessionName(snap, s).title : '工作内容待登记')}</strong><small className="muted">{item ? item.id : '待关联工作项'}{s ? ` · 会话 #${shownNo(s.id)}` : ''}</small></div>
+  const itemId = approvalWorkItemId(a, s)
+  const item = (snap.work_items ?? []).find((w) => w.id === itemId)
+  const fallbackTitle = a.kind === 'permission' && s ? sessionName(snap, s).title : '工作内容待登记'
+  return <div className="approval-work"><strong>{item?.title || fallbackTitle}</strong><small className="muted">{itemId || (a.kind === 'permission' ? '待关联工作项' : '任务归属未知')}{s ? ` · 会话 #${shownNo(s.id)}` : ''}</small></div>
 }
 
 function Section({ title, count, hint, children }: { title: string; count: number; hint?: string; children: React.ReactNode }) {
@@ -125,14 +127,14 @@ export function DecisionCard({ a, snap }: { a: Approval; snap: Snapshot }) {
   const s = sessionOf(snap, a.session_id)
   const act = useAction()
   const low = a.kind === 'attention'
-  const item = (snap.work_items ?? []).find(w => w.id === (a.work_item_id || s?.work_item_id))
+  const item = (snap.work_items ?? []).find(w => w.id === a.work_item_id)
   const memory = !low && item?.completion_policy === 'auto_history'
   return (
     <div className={`q-card ${low ? 'low' : ''}`} aria-label={memory ? '记忆与偏好待确认' : undefined}>
       <div className="q-meta">
         {s && <AgentBadge provider={s.provider} client={s.client} />}
         <span className="muted">{memory ? '记忆与偏好 · 等你确认' : repoName(snap, approvalRepo(snap, a))}</span>
-        {s?.work_item_id && <span className="pill">{s.work_item_id}</span>}
+        {a.work_item_id && <span className="pill">{a.work_item_id}</span>}
         <span className="muted right">{ago(a.created_at, snap.now)}</span>
       </div>
       {memory ? <>

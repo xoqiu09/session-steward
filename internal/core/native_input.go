@@ -13,7 +13,11 @@ import (
 // identity so a matching answer closes only that question, not a peer's input.
 func upsertNativeInput(tx *sql.Tx, sid int64, e *event.Event, now string) error {
 	occurredAt := store.TS(e.OccurredAt)
-	answered, err := hasReplyAtOrAfter(tx, sid, occurredAt)
+	item, err := itemForSessionAt(tx, sid, occurredAt)
+	if err != nil {
+		return err
+	}
+	answered, err := hasReplyAtOrAfter(tx, sid, item, occurredAt)
 	if err != nil || answered {
 		return err
 	}
@@ -42,7 +46,7 @@ func upsertNativeInput(tx *sql.Tx, sid int64, e *event.Event, now string) error 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	return insertApproval(tx, approvalRow{kind: "decision", sessionID: sid,
+	return insertApproval(tx, approvalRow{kind: "decision", sessionID: sid, workItem: item,
 		tool: e.ToolName, fp: e.Fingerprint, preview: e.Preview,
 		payload: map[string]any{"source": "native_user_input", "execution": ref, "confidence": "high", "occurred_at": occurredAt}}, now)
 }

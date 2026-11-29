@@ -144,7 +144,7 @@ func (c *Core) routineState(snap *Snapshot, w *WorkItem) {
 		}
 	}
 	for _, a := range snap.Approvals {
-		belongs := a.WorkItemID != nil && *a.WorkItemID == w.ID || a.WorkItemID == nil && a.SessionID != nil && sids[*a.SessionID]
+		belongs := a.WorkItemID != nil && *a.WorkItemID == w.ID || a.WorkItemID == nil && a.Kind == "permission" && a.SessionID != nil && sids[*a.SessionID]
 		if !belongs || (a.Status != "pending" && a.Status != "decided") || a.Kind == "attention" {
 			continue
 		}

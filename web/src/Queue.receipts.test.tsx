@@ -17,6 +17,14 @@ beforeEach(() => { vi.mocked(api.dismiss).mockReset().mockResolvedValue({}); vi.
 afterEach(() => vi.unstubAllGlobals())
 
 describe('关注队列的原会话回执文案与既有请求契约', () => {
+  it.each([['SYN-12', 'SYN-12'], [null, '任务归属未知']])('会话改绑后，提问的归属 %s 不跟随新工作项', (workItemId, expectedLabel) => {
+    const snap = { ...synthSnapshot, sessions: synthSnapshot.sessions!.map(s => s.id === 88 ? { ...s, work_item_id: 'SYN-13' } : s) }
+    const html = renderToStaticMarkup(DecisionCard({ a: { ...question, work_item_id: workItemId }, snap }))
+    expect(html).toContain(expectedLabel)
+    expect(html).not.toContain('SYN-13')
+    expect(html).not.toContain('补充通知深链')
+  })
+
   it('回执提交原卡片编号和所见提问编号', async () => {
     const { api: realApi } = await vi.importActual<typeof import('./api')>('./api')
     const fetch = vi.fn(async () => new Response('{}'))

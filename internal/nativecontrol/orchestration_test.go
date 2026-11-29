@@ -81,6 +81,52 @@ func TestBackgroundOrchestrationUsesOriginalWorkAndExplicitHandover(t *testing.T
 		t.Fatal("duplicate work item")
 	}
 }
+
+func TestBackgroundOrchestrationMovedWorkRequiresHandoff(t *testing.T) {
+	g := newRig(t)
+	ctx := context.Background()
+	nativeOrchWork(t, g)
+	nativeOrchTick(t, g)
+	v, err := g.c.OrchestrationView(ctx)
+	if err != nil || len(v.Assignments) != 1 || len(v.Deliveries) != 1 || v.Deliveries[0].State != "acknowledged" {
+		t.Fatalf("first turn was not acknowledged: %+v, %v", v.Deliveries, err)
+	}
+	id := v.Assignments[0].ManagedID
+	first, err := g.d.Task(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := g.conn(0)
+	complete(f, first.Turn, "completed")
+	eventually(t, func() bool { v, _ := g.d.Task(id); return v.Turn == "" })
+
+	if err := g.c.UpdatePanelWorkItem(ctx, "ORC-1", core.WorkItemPatch{RepoID: &g.repos[1]}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.c.GrantOrchestration(ctx, core.OrchestrationGrant{
+		WorkItemID: "ORC-1", Revision: "moved-grant", Input: "Synthetic input for beta", StoreInput: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	nativeOrchTick(t, g)
+	if calls := f.count("turn/start"); calls != 1 || g.connCount() != 1 {
+		t.Fatalf("after moving to beta, alpha received %d turns in %q, want one original turn", calls, first.Worktree)
+	}
+	v, err = g.c.OrchestrationView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range v.Deliveries {
+		if d.Revision == "moved-grant" {
+			if d.State != "held" || d.Reason != "handoff_required" {
+				t.Fatalf("beta delivery is %s/%s, want held/handoff_required", d.State, d.Reason)
+			}
+			return
+		}
+	}
+	t.Fatal("missing beta delivery")
+}
+
 func TestBackgroundOrchestrationRestartDoesNotReplay(t *testing.T) {
 	g := newRig(t)
 	nativeOrchWork(t, g)

@@ -29,7 +29,7 @@ describe('谁在动 / 下一步', () => {
     expect(s.waiting).toBeGreaterThanOrEqual(1)
   })
   it('reports the project actor: user first, then agent, external, unknown', () => {
-    const waiting: Snapshot = { ...base, work_items: [item('SYN-1', 1)], sessions: [session(1, { work_item_id: 'SYN-1' })], approvals: [{ id: 'p', kind: 'decision', status: 'pending', session_id: 1 } as Approval] }
+    const waiting: Snapshot = { ...base, work_items: [item('SYN-1', 1)], sessions: [session(1, { work_item_id: 'SYN-1' })], approvals: [{ id: 'p', kind: 'decision', status: 'pending', session_id: 1, work_item_id: 'SYN-1' } as Approval] }
     expect(projectActor(waiting, 1)).toBe('user')
     expect(projectActor({ ...base, work_items: [item('SYN-1', 1, { brief: { fields: { next_owner: owner('codex') }, tool_events_since: 0, last_event_at: at, stale: false } })] }, 1)).toBe('agent')
     expect(projectActor({ ...base, work_items: [item('SYN-1', 1, { brief: { fields: { next_owner: owner('external') }, tool_events_since: 0, last_event_at: at, stale: false } })] }, 1)).toBe('external')
@@ -94,6 +94,14 @@ describe('通知深链', () => {
     expect(resolveDeepLink(snap, { kind: 'approval', id: 'a1' })).toEqual({ kind: 'item', id: 'SYN-1' })
     expect(resolveDeepLink(snap, { kind: 'approval', id: 'a2' })).toEqual({ kind: 'session', id: 8 })
     expect(resolveDeepLink(snap, { kind: 'approval', id: 'gone' })).toBeNull()
+  })
+
+  it('opens a question at its original work item or falls back to its session', () => {
+    const question = { id: 'old-question', kind: 'decision', status: 'pending', session_id: 7, work_item_id: 'SYN-1' } as Approval
+    const snap = { ...base, sessions: [session(7, { work_item_id: 'SYN-2' })], approvals: [question] }
+    const link = { kind: 'approval', id: question.id } as const
+    expect(resolveDeepLink(snap, link)).toEqual({ kind: 'item', id: 'SYN-1' })
+    expect(resolveDeepLink({ ...snap, approvals: [{ ...question, work_item_id: null }] }, link)).toEqual({ kind: 'session', id: 7 })
   })
 })
 

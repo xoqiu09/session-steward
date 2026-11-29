@@ -81,6 +81,74 @@ func TestNativeInputAmbiguityNeverChoosesLatestCall(t *testing.T) {
 	}
 }
 
+func TestNativeInputSuppressesNotificationsOnlyForItsWorkItem(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		name := "stored_owner"
+		if legacy {
+			name = "historical_owner"
+		}
+		t.Run(name, func(t *testing.T) {
+			c := newCore(t, nil)
+			ctx := context.Background()
+			at := time.Now().UTC()
+			c.St.Now = func() time.Time { return at }
+			for _, id := range []string{"DEMO-1", "DEMO-2"} {
+				if err := c.CreateWorkItem(ctx, WorkItemInput{ID: id, Title: id}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const session = "synthetic-native-rebind"
+			start, err := c.Ingest(ctx, ev(session, event.KindSessionStart, at))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.BindManual(ctx, start.SessionID, "DEMO-1"); err != nil {
+				t.Fatal(err)
+			}
+			at = at.Add(time.Minute)
+			mustIngest(t, c, nativeEvent(session, event.KindToolPre, "question-for-a", at))
+			if legacy {
+				makeLegacyQuestion(t, c, "")
+				if err := c.St.Tx(ctx, func(tx *sql.Tx) error {
+					_, err := tx.Exec(`UPDATE approvals SET work_item_id=NULL`)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mustIngest(t, c, ev(session, event.KindNotifyInput, at.Add(time.Second)))
+			at = at.Add(time.Minute)
+			if err := c.BindManual(ctx, start.SessionID, "DEMO-2"); err != nil {
+				t.Fatal(err)
+			}
+			note := ev(session, event.KindNotifyInput, at.Add(time.Second))
+			note.Preview = "Question for B"
+			mustIngest(t, c, note)
+			snap, err := c.Snapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var first, second int
+			for _, a := range snap.Approvals {
+				if a.Kind != "decision" || a.Status != "pending" || a.WorkItemID == nil {
+					continue
+				}
+				switch *a.WorkItemID {
+				case "DEMO-1":
+					first++
+				case "DEMO-2":
+					if a.Preview == note.Preview {
+						second++
+					}
+				}
+			}
+			if first != 1 || second != 1 {
+				t.Fatalf("pending decision counts: A=%d B=%d, want A=1 B=1", first, second)
+			}
+		})
+	}
+}
+
 func TestAnsweredNativeInputDoesNotReappearOnOfflineReplay(t *testing.T) {
 	c := newCore(t, nil)
 	at := time.Now().Add(time.Second)

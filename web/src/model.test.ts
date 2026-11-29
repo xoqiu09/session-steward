@@ -139,8 +139,11 @@ describe('会话与工作内容对应', () => {
     const w = item('WEB-001', { ready: false, waiting: ['API-001'] })
     const snap = sessionSnapshot([session(1, { work_item_id: w.id })], { work_items: [w] })
     expect(itemSignal(snap, w)).toMatchObject({ label: '等上游', reason: '等待 API-001' })
-    snap.approvals = [{ kind: 'decision', status: 'pending', session_id: 1, preview: '采用哪个验收方案？' } as Approval]
+    snap.approvals = [{ kind: 'decision', status: 'pending', session_id: 1, work_item_id: w.id, preview: '采用哪个验收方案？' } as Approval]
     expect(itemSignal(snap, w)).toMatchObject({ label: '待你决定', reason: '采用哪个验收方案？' })
+    const rebound = item('API-002', { ready: true })
+    snap.sessions = [session(1, { work_item_id: rebound.id, state: 'running' })]
+    expect(itemSignal(snap, rebound).label).toBe('运行中')
     snap.approvals = []
     expect(itemSignal(snap, { ...w, ready: true, status: 'review' }).label).toBe('待你验收')
   })
@@ -157,13 +160,14 @@ describe('启动目录与实际工作项目', () => {
     const snap = sessionSnapshot([s], { work_items: [item('WEB-001', { repo_id: 2 })] })
     expect(sessionRepo(snap, s)).toBe(2)
     expect(sessionBuckets(snap, 'all', 2).recent.map((x) => x.id)).toEqual([1])
-    expect(approvalRepo(snap, { session_id: 1, repo_id: null, work_item_id: null } as Approval)).toBe(2)
+    expect(approvalRepo(snap, { kind: 'permission', session_id: 1, repo_id: null, work_item_id: null } as Approval)).toBe(2)
+    expect(approvalRepo(snap, { kind: 'decision', session_id: 1, repo_id: null, work_item_id: null } as Approval)).toBeNull()
   })
 })
 
 describe('项目需要处理的事项', () => {
   it('包含依赖等待，并将工作项上的审批按真实项目统计', () => {
-    const snap = sessionSnapshot([session(1, { work_item_id: 'WEB-001', repo_id: 1 })], { work_items: [item('WEB-001', { repo_id: 2 }), item('WEB-002', { repo_id: 2, ready: false, waiting: ['WEB-001'] })], approvals: [{ kind: 'decision', status: 'pending', session_id: 1, repo_id: null, work_item_id: null } as Approval] })
+    const snap = sessionSnapshot([session(1, { work_item_id: 'WEB-001', repo_id: 1 })], { work_items: [item('WEB-001', { repo_id: 2 }), item('WEB-002', { repo_id: 2, ready: false, waiting: ['WEB-001'] })], approvals: [{ kind: 'decision', status: 'pending', session_id: 1, repo_id: null, work_item_id: 'WEB-001' } as Approval] })
     expect(projectAttention(snap, 2)).toBe(2)
     expect(projectAttention(snap, 1)).toBe(0)
   })

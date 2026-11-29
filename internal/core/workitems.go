@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -121,6 +122,10 @@ const reviewRevisionSQL = `COALESCE((SELECT MAX(id) FROM work_item_state_changes
 	      AND (reopened.at,reopened.id) > (delivery.at,delivery.id))
 	ORDER BY delivery.at DESC,delivery.id DESC LIMIT 1),0)`
 
+func reviewRevision(delivery, acceptance string) string {
+	return fmt.Sprintf("%s:%x", delivery, sha256.Sum256([]byte(acceptance)))
+}
+
 // UpdateWorkItem 是人工操作，可以把工作项改为任意状态（包括待验收、已完成）。
 func (c *Core) UpdateWorkItem(ctx context.Context, id string, p WorkItemPatch) error {
 	return c.updateWorkItem(ctx, id, p, false)
@@ -181,12 +186,15 @@ func (c *Core) updateWorkItem(ctx context.Context, id string, p WorkItemPatch, f
 			if oldStatus != "review" || p.ExpectedReviewRevision == nil {
 				return stale
 			}
-			var current string
-			if err := tx.QueryRow(`SELECT `+reviewRevisionSQL+` FROM work_items w WHERE w.id=?`, id).Scan(&current); err != nil {
+			var delivery, acceptance string
+			if err := tx.QueryRow(`SELECT `+reviewRevisionSQL+`, w.acceptance FROM work_items w WHERE w.id=?`, id).Scan(&delivery, &acceptance); err != nil {
 				return err
 			}
-			if current != *p.ExpectedReviewRevision {
+			if reviewRevision(delivery, acceptance) != *p.ExpectedReviewRevision {
 				return stale
+			}
+			if *p.Status == "done" && p.Acceptance != nil && *p.Acceptance != acceptance {
+				return fmt.Errorf("%w: 请先单独保存验收条件，再重新查看交付", ErrConflict)
 			}
 		}
 		if p.ExpectedStatus != nil && oldStatus != *p.ExpectedStatus {

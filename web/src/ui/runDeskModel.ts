@@ -1,5 +1,6 @@
 import type { Approval, BriefField, Handoff, ManagedSession, MergeJob, MergePayload, Run, Session, Snapshot, WorkItem } from '../types'
 import { providerLabel, sessionsFor, sessionSignal } from '../model'
+import { approvalForItem } from '../workbench'
 import { shownNo } from '../hub/ids'
 
 // 运行台只做展示映射：把快照里已有的字段归到六种执行状态，不新增判断规则。
@@ -74,11 +75,17 @@ export function candidateOf(snap: Snapshot, item: WorkItem): Candidate | null {
 export interface CurrentRun { kind: 'session' | 'managed'; id: string; sessionId?: number; provider: string; label: string; since: string; state: RunState; statusLabel: string }
 
 export function currentRuns(snap: Snapshot, item: WorkItem): CurrentRun[] {
-  const out: CurrentRun[] = sessionsFor(snap, item.id).filter(activeSession).map((s) => ({
-    kind: 'session', id: `s${s.id}`, sessionId: s.id, provider: s.provider, label: `会话 #${shownNo(s.id)}`, since: s.last_activity_at || s.first_seen_at,
-    state: s.freshness === 'stale' ? 'unknown' : sessionSignal(snap, s).tone === 'run' ? 'running' : 'requested',
-    statusLabel: s.freshness === 'stale' ? '状态待核实' : sessionSignal(snap, s).label,
-  }))
+  const sessions = sessionsFor(snap, item.id).filter(activeSession)
+  const sessionIds = new Set(sessions.map((s) => s.id))
+  const itemSnap = { ...snap, approvals: (snap.approvals ?? []).filter((a) => approvalForItem(a, item.id, sessionIds)) }
+  const out: CurrentRun[] = sessions.map((s) => {
+    const signal = sessionSignal(itemSnap, s)
+    return {
+      kind: 'session', id: `s${s.id}`, sessionId: s.id, provider: s.provider, label: `会话 #${shownNo(s.id)}`, since: s.last_activity_at || s.first_seen_at,
+      state: s.freshness === 'stale' ? 'unknown' : signal.tone === 'run' ? 'running' : 'requested',
+      statusLabel: s.freshness === 'stale' ? '状态待核实' : signal.label,
+    }
+  })
   for (const m of snap.managed ?? []) {
     if (m.work_item_id !== item.id || m.session_id != null || (m.state !== 'running' && m.state !== 'starting')) continue
     out.push({ kind: 'managed', id: `m${m.id}`, provider: m.agent, label: `托管 ${m.id}`, since: m.created_at, state: 'running', statusLabel: m.state === 'starting' ? '启动中' : '运行中' })
@@ -107,7 +114,7 @@ export interface TimelineEvent { key: string; at: string; state: RunState; title
 
 export function timelineOf(snap: Snapshot, item: WorkItem): TimelineEvent[] {
   const sids = new Set(sessionsFor(snap, item.id).map((s) => s.id))
-  const mine = (a: Approval) => a.work_item_id ? a.work_item_id === item.id : a.session_id != null && sids.has(a.session_id)
+  const mine = (a: Approval) => approvalForItem(a, item.id, sids)
   const jobs = (snap.merge_jobs ?? []).filter((j) => j.work_item_id === item.id)
   const ev: TimelineEvent[] = []
   for (const a of (snap.approvals ?? []).filter(mine)) {

@@ -1,6 +1,7 @@
 // 小镇的新动态只描述快照的变化；不写审批、验收、合并或任何服务端状态。
 import type { Approval, Snapshot, WorkItem } from '../types'
 import { HUB_STRIDE } from '../hub/ids'
+import { approvalRepo, approvalWorkItemId } from '../model'
 import { attentionManaged, deliveredAt, STALE_REVIEW_MS } from '../workManagement'
 import { stalledItems, stalledKey } from './stalled'
 
@@ -68,8 +69,8 @@ export function handledElsewhere(before: Snapshot | null, next: Snapshot): Handl
     const session = (next.sessions ?? []).find((v) => v.id === a.session_id)
     const where = session?.provider === 'claude' ? ' Claude ' : session?.provider === 'codex' ? ' Codex ' : '原会话'
     const what = a.preview?.trim() ? `“${a.preview.trim().slice(0, 24)}${a.preview.trim().length > 24 ? '…' : ''}”` : WHAT[a.kind]
-    const itemId = a.work_item_id || session?.work_item_id || undefined
-    const repoId = a.repo_id ?? session?.repo_id ?? null
+    const itemId = approvalWorkItemId(a, session)
+    const repoId = a.kind === 'permission' ? a.repo_id ?? session?.repo_id ?? null : approvalRepo(next, a)
     out.push({ key: a.id, message: `已在${where}里处理：${what}`, local: localMoment(next, repoId, itemId, a.session_id) })
   }
   return out
@@ -77,9 +78,8 @@ export function handledElsewhere(before: Snapshot | null, next: Snapshot): Handl
 
 function approvalMoment(s: Snapshot, a: Approval): TownMoment {
   const session = (s.sessions ?? []).find((v) => v.id === a.session_id)
-  const itemId = a.work_item_id || session?.work_item_id || undefined
-  const item = (s.work_items ?? []).find((w) => w.id === itemId)
-  const repoId = a.repo_id ?? item?.repo_id ?? session?.repo_id ?? null
+  const itemId = approvalWorkItemId(a, session)
+  const repoId = approvalRepo(s, a)
   const repo = (s.repos ?? []).find((r) => r.id === repoId)
   const agent = session?.provider === 'claude' ? 'Claude' : session?.provider === 'codex' ? 'Codex' : 'Agent'
   return { key: JSON.stringify([a.id, 'decision', a.created_at]), kind: 'decision', at: a.created_at,
