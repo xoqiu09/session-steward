@@ -95,6 +95,8 @@ SS 的出发点就是多 Agent 并行：
 
 需要 `git`、Go 1.26.5 及以上，以及 Xcode 命令行工具（`xcode-select --install`）。首次编译需要联网下载 Go 依赖，依赖已缓存时可离线构建。前端已经构建好放在仓库里，不需要 Node。
 
+如果已经克隆，进入实际的仓库根目录，直接运行 `sh scripts/build-app.sh`。首次克隆可按下面的步骤操作。
+
 ```sh
 git clone https://github.com/xoqiu09/session-steward
 cd session-steward
@@ -210,7 +212,14 @@ macOS App 可在屏幕菜单栏选择“文件 → 展开顶部提醒”（⌘4�
 
 ### 核心功能进度
 
-Agent 用 `steward-hook features` 按稳定的功能 ID 回报每项核心功能的实现和验证情况（说明会随 hooks 自动给到 Agent）。首页、工作项详情、房子悬停卡和项目内部都用这同一份清单。内容是 Agent 自述，不是独立校验；Agent 报“验证通过”不等于你验收，你在面板里确认过的才显示“你已验收”。没有回报的项目显示“还没登记核心功能”。格式和规则见 [docs/CORE-FEATURES.md](docs/CORE-FEATURES.md)。
+Agent 按稳定的功能 ID 回报每项核心功能的实现和验证情况（说明会随 hooks 自动给到 Agent）。首页、工作项详情、房子悬停卡和项目内部都用这同一份清单。内容是 Agent 自述，不是独立校验；Agent 报“验证通过”不等于你验收，你在面板里确认过的才显示“你已验收”。没有回报的项目显示“还没登记核心功能”。格式和规则见 [docs/CORE-FEATURES.md](docs/CORE-FEATURES.md)。
+
+先[安装 hooks](#三步装好)并确认本机 Steward 服务正在运行。下面以 Codex 为例，请使用当前会话的 ID，并确认它关联的工作项已归入要回报的项目。把占位内容换成当前会话 ID 和功能回报 JSON 文件的绝对路径。Claude Code 请用 `--provider claude`。
+
+```sh
+~/.steward/bin/steward-hook features --list --provider codex --session '当前会话ID'
+~/.steward/bin/steward-hook features --file '/绝对路径/features.json' --provider codex --session '当前会话ID'
+```
 
 ### 派活台（本机 Codex）
 
@@ -232,7 +241,7 @@ Agent 用 `steward-hook features` 按稳定的功能 ID 回报每项核心功能
 
 试用不需要这些，按需开启：
 
-- **命令行版**：不想用 App 时，`go build -o bin/ ./cmd/...` 后运行 `bin/steward install`、`bin/steward service install`、`bin/steward open`。仓库要放在一个长期不动的位置，不要放在“文稿”“桌面”“下载”里。已经装过命令行版再装 App 时，App 会问你“接管”还是“共用”。
+- **命令行版**：不想用 App 时，先运行 `go build -o bin/ ./cmd/...`。`bin/steward install` 默认给 Claude Code 和 Codex 都装 hooks。只装一边时用 `bin/steward install claude` 或 `bin/steward install codex`。装好后运行 `bin/steward service install` 启动服务，再用 `bin/steward open` 打开面板。仓库要放在一个长期不动的位置，不要放在“文稿”“桌面”“下载”里。已经装过命令行版再装 App 时，App 会问你“接管”还是“共用”。
 - **放映角（直播展示）**：给 OBS 用的只读小镇页面，项目用固定主题小屋代替、不显示真实项目名，只允许本机访问。见[小镇直播展示](docs/town-live.zh-CN.md)。
 - **多台电脑合成一座小镇**、**在手机上只读查看**：需要 Tailscale，见[使用手册](docs/GUIDE.zh-CN.md#在其他设备上查看小镇只读)。只在你的 tailnet 内转发，**不要**用 `tailscale funnel` 或公网代理暴露面板。
 
@@ -265,6 +274,7 @@ Agent 用 `steward-hook features` 按稳定的功能 ID 回报每项核心功能
 试用时请照着[试用说明](docs/TRYOUT.zh-CN.md)走一遍，把卡住的地方和看不懂的地方记下来。问题和建议欢迎发到 [Issues](https://github.com/xoqiu09/session-steward/issues)，请附上：
 
 - 版本：App 菜单“关于 Session Steward”，以及你用的 Claude Code / Codex 和版本；
+- 从源码编译或打包时，请在仓库根目录运行 `git rev-parse HEAD`，附上完整提交号并注明是否有本地改动。直接用 `go build` 编译且未注入版本时，`bin/steward version` 会显示 `dev`。本地打包的 App 默认沿用打包配置中的发布版本号。
 - 发生了什么、你期望的是什么；
 - 截图。截图前确认里面没有不想公开的项目名或内容，**不要贴登录链接、token、`~/.steward` 下的文件或对话全文**。
 
