@@ -74,4 +74,6 @@
 
 把记录发给邀请你的人，或者发到 [Issues](https://github.com/xoqiu09/session-steward/issues)。截图很有帮助，但请先确认里面没有不想公开的项目名或内容。**不要贴登录链接、token、`~/.steward` 下的文件或对话全文。**
 
-附上版本和范围：SS 实际提交（`steward version` 或已登录的 `/api/version`）、App 显示版本、macOS / 芯片、Claude Code 或 Codex 版本，以及哪些步骤尚未做。合成验证、真实运行和用户验收分别写，不把未执行项填成通过。
+附上版本和范围：App 显示版本、macOS / 芯片、Claude Code 或 Codex 版本，以及哪些步骤尚未做。合成验证、真实运行和用户验收分别写，不把未执行项填成通过。
+
+按 README 从源码构建时，先在仓库目录运行 `git rev-parse HEAD`，记下完整提交号。反馈时附上这个提交号，并注明是否有本地改动。要核对刚构建的程序输出，可运行 `bin/steward version`。使用发布版 App 时，可在已登录的 `/api/version` 核对实际运行的提交号。
