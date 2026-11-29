@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { EXTRAS_KEY } from './extras'
 import type { ReactElement } from 'react'
 import type { Snapshot } from '../types'
@@ -123,6 +124,22 @@ describe('WorldStage 跟随动态', () => {
     expect(notice(tree)?.props.moment.message).toContain('DEMO-2 熟了 30 分钟，还没收')
     click('稍后'); advance(10 * 60_000); expect(notice(tree)).toBeUndefined()
   })
+  it.each([10, 7])('等了 %i 天的交付单独计数，最久等待标明只算未满 7 天的交付', (days) => {
+    const hoursAgo = (hours: number) => new Date(Date.parse(snap.now) - hours * 3600_000).toISOString()
+    snap = { ...snap, work_items: [
+      fakeItem({ id: 'DEMO-1', repo_id: 1, title: '最近交付', status: 'review', updated_at: hoursAgo(1) }),
+      fakeItem({ id: 'DEMO-2', repo_id: 1, title: '旧交付', status: 'review', updated_at: hoursAgo(days * 24) }),
+    ] }
+    render()
+    expect(button(tree, '收菜 2')).toBeDefined()
+    button(tree, '更多').props.onClick()
+    render()
+    const tools = nodes(tree).find((n) => n.props['aria-label'] === '更多地图操作')
+    expect(nodes(tools).filter((n) => n.props.role === 'status').map(words)).toEqual([
+      '未满 7 天的交付，最久等了 1 小时',
+      '另有 1 件已等满 7 天',
+    ])
+  })
   it('交付后你回到会话：灵动岛问算不算处理，点“已处理”才收下并留回执', async () => {
     const patch = vi.spyOn(api, 'patchItem').mockResolvedValue(undefined as never)
     render()
@@ -220,6 +237,19 @@ describe('WorldStage 跟随动态', () => {
     expect(selected).toHaveBeenLastCalledWith({ kind: 'item', key: 'DEMO-2' })
     const harvest = nodes(tree).find((n) => typeof n.type === 'function' && n.type.name === 'HarvestBar')!
     expect(harvest.props.ids).toEqual(['DEMO-2', 'DEMO-1']); expect(harvest.props.index).toBe(0)
+    const hint = renderToStaticMarkup(harvest)
+    expect(hint).toContain('点“验收并完成”')
+    expect(hint).toContain('点“退回修改”')
+  })
+  it('远程收菜可查看交付结果，验收和退回修改要回本机面板', () => {
+    vi.stubGlobal('window', { ...window, location: { protocol: 'https:', hostname: 'synthetic.ts.net' } })
+    render(); click('收菜 1')
+    expect(selected).toHaveBeenLastCalledWith({ kind: 'item', key: 'DEMO-1' })
+    const harvest = nodes(tree).find((n) => typeof n.type === 'function' && n.type.name === 'HarvestBar')!
+    const hint = renderToStaticMarkup(harvest)
+    expect(hint).toContain('可在这里查看结果，请回本机面板验收或退回修改。')
+    expect(hint).not.toContain('点“验收并完成”')
+    expect(hint).not.toContain('点“退回修改”')
   })
   it('已在别处验收就收起卡片；回到刚才的位置复用相机飞行', () => {
     render(); deliver(); advance(3000); click('回到刚才的位置')

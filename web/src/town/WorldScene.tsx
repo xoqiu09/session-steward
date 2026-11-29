@@ -859,7 +859,7 @@ export function WorldStage(props: Omit<SceneProps, 'world' | 'view' | 'far' | 'o
     return out
   }, [props.snapshot, props.replaying, model.now])
   // 待验收常驻：最久的一棵已经等了多久（按交付时间算），超过 30 分钟变醒目。
-  // 超过 7 天的交付不再算进“最久等了”，也不标红；单独提示在每日十分钟里一起处理。
+  // 等满 7 天的交付单独计数，不再算进“最久等了”或标红。
   const waits = ripe.map((r) => (Date.parse(model.now) || Date.now()) - (Date.parse(deliveredAt(r.item)) || Date.now()))
   const freshWaits = waits.filter((w) => w < STALE_REVIEW_MS)
   const staleRipe = waits.length - freshWaits.length
@@ -1109,8 +1109,8 @@ export function WorldStage(props: Omit<SceneProps, 'world' | 'view' | 'far' | 'o
     <button type="button" aria-haspopup="dialog" aria-expanded={structure} onClick={e => openStructure(e.currentTarget)} title="查看 SS 自身的结构说明首版样本">结构说明</button>
     <button type="button" aria-pressed={byAgent} className={byAgent ? 'is-on' : undefined} onClick={() => { setByAgent(!byAgent); setAgentFocus(null) }} title="按会话来自哪个 Agent 着色">按 Agent 看</button>
     <button type="button" {...{ [POPOVER_ATTR]: 'projects' }} aria-expanded={projectsOpen} className={projectsOpen ? 'is-on' : undefined} onClick={() => setProjectsOpen(!projectsOpen)} title="按片区列出全部项目：点项目名去它的房子和门前花园">项目 {world.districts.length}</button>
-    {!props.replaying && oldestWait != null && <span className={`town-basket-wait${oldestWait >= OVERDUE_MS ? ' is-overdue' : ''}`} role="status" title="最早熟的那棵从交付到现在的时间；超过 30 分钟变红，超过 7 天的另算">最久等了 {waitedText(oldestWait)}</span>}
-    {!props.replaying && staleRipe > 0 && <span className="town-basket-wait is-stale" role="status">另有 {staleRipe} 件超过 7 天</span>}
+    {!props.replaying && oldestWait != null && <span className={`town-basket-wait${oldestWait >= OVERDUE_MS ? ' is-overdue' : ''}`} role="status" title="从交付时算起，只统计未满 7 天的交付，等满 30 分钟变红">未满 7 天的交付，最久等了 {waitedText(oldestWait)}</span>}
+    {!props.replaying && staleRipe > 0 && <span className="town-basket-wait is-stale" role="status">另有 {staleRipe} 件已等满 7 天</span>}
   </>
   return (
     <div className={`town-world${compactTools ? ' has-compact-tools' : ''}${moment ? ' has-moment' : ''}`} ref={box} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
@@ -1320,7 +1320,9 @@ function HarvestBar({ ids, index, results, model, onPrev, onNext, onReopen, onEn
       </p>
       {left === 0 ? <p className="town-harvest-now">这一批都看完了。收下的进了粮仓，退回的重新种下，Agent 会接着改。</p>
         : <p className="town-harvest-now">{now === 'harvested' ? '收下了 ✓ ' : now === 'returned' ? '退回重种 ↺ ' : ''}<code>{ids[index]}</code> {item?.title ?? '这项已不在地里'}</p>}
-      <p className="town-harvest-hint">右边的交付卡片里看说明，处理完点“已处理”收下，需要修改点“退回修改”重新种。</p>
+      <p className="town-harvest-hint">{remoteAccess()
+        ? '可在这里查看结果，请回本机面板验收或退回修改。'
+        : '在右侧交付卡片查看结果。符合要求就点“验收并完成”，需要补充就点“退回修改”。'}</p>
       <div className="town-harvest-actions">
         <button type="button" onClick={onPrev}>上一棵</button>
         <button type="button" onClick={onReopen}>重新打开卡片</button>
