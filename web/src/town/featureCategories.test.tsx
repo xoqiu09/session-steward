@@ -49,6 +49,14 @@ describe('每个项目自己的结构资料', () => {
     const hover = renderToStaticMarkup(<HouseCard info={houseInfo(building, input, record)} />)
     expect(hover).toContain('收集资料'); expect(hover).not.toContain('合成登记')
   })
+  it.each([
+    { accepted: false, counts: '你已确认 0 · Agent 自报通过 1（未经你确认）' },
+    { accepted: true, counts: '你已确认 1 · Agent 自报通过 0（未经你确认）' },
+  ])('同一项 Agent 报通过的功能只计入一栏（用户已确认：$accepted）', ({ accepted, counts }) => {
+    const input = [feature('import', { implementation: 'implemented', validation: 'passed', accepted })]
+    const html = renderToStaticMarkup(<TownFeaturePanel b={building} features={input} structure={record} />)
+    expect(html.match(/你已确认 \d+ · Agent 自报通过 \d+（未经你确认）/)?.[0]).toBe(counts)
+  })
   it('新用户得到统一空态和显式整理入口，项目说明标题来自所属项目', () => {
     const html = renderToStaticMarkup(<TownFeaturePanel b={building} features={all} writeable />)
     expect(html).toContain('整理项目'); expect(html).toContain('先给这个项目一张说明卡')
