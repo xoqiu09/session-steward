@@ -36,19 +36,20 @@ func (s *Server) managedRoutes(mux *http.ServeMux) {
 	}))
 	mux.HandleFunc("POST /api/managed/{id}/archive", s.panel(func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
-			Force bool `json:"force"`
+			Force    bool   `json:"force"`
+			Revision string `json:"revision"`
 		}
 		if err := readJSON(r, &b); err != nil {
 			writeErr(w, err)
 			return
 		}
-		dirty, err := s.Core.ArchiveManaged(r.Context(), r.PathValue("id"), b.Force)
+		preview, err := s.Core.ArchiveManaged(r.Context(), r.PathValue("id"), b.Force, b.Revision)
 		if err != nil {
-			if len(dirty) > 0 {
-				if len(dirty) > 50 {
-					dirty = dirty[:50]
-				}
-				writeJSON(w, 409, map[string]any{"error": err.Error(), "dirty": dirty})
+			if preview.Revision != "" {
+				writeJSON(w, 409, struct {
+					core.ArchivePreview
+					Error string `json:"error"`
+				}{preview, err.Error()})
 				return
 			}
 			writeErr(w, err)

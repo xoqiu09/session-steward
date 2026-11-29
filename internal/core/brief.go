@@ -371,18 +371,14 @@ func (c *Core) BriefHistory(ctx context.Context, item string) ([]map[string]any,
 	return out, rows.Err()
 }
 
-// loadBriefs 在快照事务中计算所有工作项的当前简报与过期提示。
-func (c *Core) loadBriefs(tx *sql.Tx, status map[string]string) (map[string]*Brief, error) {
-	rows, err := tx.Query(`SELECT id, work_item_id, field, text, kind, source, session_id, event_seq, supersedes, flagged, at
-		FROM brief_entries ORDER BY work_item_id, field, id`)
-	if err != nil {
-		return nil, err
-	}
+const briefEntriesSelect = `SELECT id, work_item_id, field, text, kind, source, session_id, event_seq, supersedes, flagged, at FROM brief_entries`
+
+func readBriefEntries(rows *sql.Rows) (map[string]map[string][]briefRow, error) {
+	defer rows.Close()
 	group := map[string]map[string][]briefRow{}
 	for rows.Next() {
 		var r briefRow
 		if err := rows.Scan(&r.id, &r.item, &r.field, &r.text, &r.kind, &r.source, &r.session, &r.eventSeq, &r.supersedes, &r.flagged, &r.at); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		if group[r.item] == nil {
@@ -390,17 +386,78 @@ func (c *Core) loadBriefs(tx *sql.Tx, status map[string]string) (map[string]*Bri
 		}
 		group[r.item][r.field] = append(group[r.item][r.field], r)
 	}
-	rows.Close()
+	return group, rows.Err()
+}
+
+func briefDelivery(fields map[string][]briefRow) (boundary *briefRow, deliveredAt string, summary *BriefField) {
+	stages := fields["stage"]
+	for i := range stages {
+		r := &stages[i]
+		if r.source == "reopened" && (boundary == nil || r.at > boundary.at || (r.at == boundary.at && r.id > boundary.id)) {
+			boundary = r
+		}
+	}
+	var delivery *briefRow
+	for i := range stages {
+		r := &stages[i]
+		if r.source == "deliver" && r.flagged == "" &&
+			(boundary == nil || r.at > boundary.at || (r.at == boundary.at && r.id >= boundary.id)) &&
+			(delivery == nil || r.at >= delivery.at) {
+			delivery = r
+		}
+	}
+	if delivery == nil {
+		return boundary, "", nil
+	}
+	// 交付说明来自同一次交付，即使当前简报后来被改过。
+	for _, field := range []string{"summary", "progress"} {
+		entries := fields[field]
+		for i := len(entries) - 1; i >= 0; i-- {
+			r := entries[i]
+			if r.kind == "agent" && r.source == "deliver" && r.flagged == "" && r.text != "" &&
+				r.eventSeq == delivery.eventSeq && r.session == delivery.session && r.at == delivery.at &&
+				(boundary == nil || r.at > boundary.at || r.id >= boundary.id) {
+				return boundary, delivery.at, r.out()
+			}
+		}
+	}
+	return boundary, delivery.at, nil
+}
+
+// WorkItemDeliverySummary uses the same delivery as the work-item brief.
+func (c *Core) WorkItemDeliverySummary(ctx context.Context, item string) (string, error) {
+	rows, err := c.St.R().QueryContext(ctx, briefEntriesSelect+`
+		WHERE work_item_id=? AND field IN ('stage','summary','progress') AND source IN ('deliver','reopened')
+		ORDER BY field, id`, item)
+	if err != nil {
+		return "", err
+	}
+	group, err := readBriefEntries(rows)
+	if err != nil {
+		return "", err
+	}
+	_, _, summary := briefDelivery(group[item])
+	if summary == nil {
+		return "", nil
+	}
+	return summary.Text, nil
+}
+
+// loadBriefs 在快照事务中计算所有工作项的当前简报与过期提示。
+func (c *Core) loadBriefs(tx *sql.Tx, status map[string]string) (map[string]*Brief, error) {
+	rows, err := tx.Query(briefEntriesSelect + ` ORDER BY work_item_id, field, id`)
+	if err != nil {
+		return nil, err
+	}
+	group, err := readBriefEntries(rows)
+	if err != nil {
+		return nil, err
+	}
 	out := map[string]*Brief{}
 	for item, fs := range group {
 		b := &Brief{Fields: map[string]*BriefField{}, BySession: map[int64]*Brief{}}
-		var boundary, delivery *briefRow
-		for i := range fs["stage"] {
-			r := &fs["stage"][i]
-			if r.source == "reopened" && (boundary == nil || r.at > boundary.at || (r.at == boundary.at && r.id > boundary.id)) {
-				boundary = r
-			}
-		}
+		boundary, deliveredAt, summary := briefDelivery(fs)
+		b.LastDeliveredAt, b.DeliverySummary = deliveredAt, summary
 		for _, f := range BriefFields {
 			entries := fs[f]
 			if boundary != nil && f != "goal" {
@@ -412,14 +469,6 @@ func (c *Core) loadBriefs(tx *sql.Tx, status map[string]string) (map[string]*Bri
 				}
 			}
 			var v *BriefField
-			if f == "stage" {
-				for i := range entries {
-					r := &entries[i]
-					if r.source == "deliver" && r.flagged == "" && (delivery == nil || r.at >= delivery.at) {
-						delivery = r
-					}
-				}
-			}
 			if f == "stage" || f == "next_owner" {
 				v = resolveTimelineField(entries)
 			} else {
@@ -440,25 +489,6 @@ func (c *Core) loadBriefs(tx *sql.Tx, status map[string]string) (map[string]*Bri
 				}
 				if value := resolveField(sourceRows); value != nil {
 					b.BySession[sid].Fields[f] = value
-				}
-			}
-		}
-		if delivery != nil {
-			b.LastDeliveredAt = delivery.at
-			// 交付说明来自同一次交付，即使当前简报后来被改过。
-			for _, field := range []string{"summary", "progress"} {
-				entries := fs[field]
-				for i := len(entries) - 1; i >= 0; i-- {
-					r := entries[i]
-					if r.kind == "agent" && r.source == "deliver" && r.flagged == "" && r.text != "" &&
-						r.eventSeq == delivery.eventSeq && r.session == delivery.session && r.at == delivery.at &&
-						(boundary == nil || r.at > boundary.at || r.id >= boundary.id) {
-						b.DeliverySummary = r.out()
-						break
-					}
-				}
-				if b.DeliverySummary != nil {
-					break
 				}
 			}
 		}

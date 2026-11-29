@@ -410,7 +410,7 @@ func (t *Task) view(detail bool) TaskView {
 	}
 	t.mu.Unlock()
 	_ = t.d.Core.St.R().QueryRow(`SELECT status FROM work_items WHERE id=?`, v.WorkItemID).Scan(&v.WorkStatus)
-	_ = t.d.Core.St.R().QueryRow(`SELECT text FROM brief_entries WHERE work_item_id=? AND source='deliver' AND field='summary' ORDER BY id DESC LIMIT 1`, v.WorkItemID).Scan(&v.DeliverySummary)
+	v.DeliverySummary, _ = t.d.Core.WorkItemDeliverySummary(t.d.ctx, v.WorkItemID)
 	if detail {
 		v.Events, _ = t.d.Core.DispatchEvents(t.d.ctx, t.row.ID, 30)
 	}

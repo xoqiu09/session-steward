@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/xoqiu09/session-steward/internal/event"
+	"github.com/xoqiu09/session-steward/internal/gitx"
 	"github.com/xoqiu09/session-steward/internal/store"
 	"github.com/xoqiu09/session-steward/internal/tmux"
 )
@@ -34,7 +38,7 @@ type Terminal interface {
 
 const managedPrefix = "steward-"
 
-// 托管会话状态。exited/stopped/failed 都不代表工作项完成；归档只清理目录。
+// 托管会话状态。exited/stopped/failed 都不代表工作项完成。
 var managedTransitions = map[string][]string{
 	"running":  {"starting"},
 	"exited":   {"starting", "running"},
@@ -200,9 +204,20 @@ func (c *Core) launch(ctx context.Context, in LaunchInput, o launchOpts) (*Manag
 	c.launchMu.Lock()
 	base := o.baseSHA
 	if base == "" {
-		base, err = gitWrite(ctx, common, "rev-parse", "--verify", "--quiet", target+"^{commit}")
-		if err != nil || base == "" {
-			base, err = gitWrite(ctx, common, "rev-parse", "--verify", "HEAD^{commit}")
+		ref := "refs/heads/" + strings.TrimPrefix(target, "refs/heads/")
+		base, err = gitWrite(ctx, common, "show-ref", "--verify", "--hash", "--", ref)
+		if err != nil {
+			// --verify uses the same exit code for a missing ref and a failed lookup.
+			_, lookupErr := gitx.Run(ctx, common, "show-ref", "--exists", ref)
+			var exitErr *exec.ExitError
+			if errors.As(lookupErr, &exitErr) {
+				switch exitErr.ExitCode() {
+				case 2:
+					err = fmt.Errorf("找不到目标分支 %q，请核对项目配置", target)
+				case 1:
+					err = lookupErr
+				}
+			}
 		}
 	}
 	if err == nil {
@@ -350,52 +365,169 @@ func (c *Core) StopManaged(ctx context.Context, id string) error {
 	return err
 }
 
-// ArchiveManaged 移除 worktree 目录（保留分支和提交）。有未提交改动时需 force 确认。
-func (c *Core) ArchiveManaged(ctx context.Context, id string, force bool) (dirty []string, err error) {
+type ArchivePreview struct {
+	Dirty    []string `json:"dirty"`
+	Revision string   `json:"revision"`
+}
+
+func archivePreview(ctx context.Context, m *ManagedSession) (ArchivePreview, error) {
+	status, err := gitWrite(ctx, m.Worktree, "status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignored", "--ignore-submodules=none")
+	if err != nil {
+		return ArchivePreview{}, err
+	}
+	preview := ArchivePreview{Dirty: []string{}}
+	digest := sha256.New()
+	fmt.Fprintf(digest, "%s\x00%s\x00", m.ID, status)
+	var paths []string
+	listed := make(map[string]bool)
+	for record := range strings.SplitSeq(strings.TrimSuffix(status, "\x00"), "\x00") {
+		if record == "" {
+			continue
+		}
+		// Porcelain v2 includes staged object IDs and separates paths with NUL.
+		columns, label := 2, "??"
+		switch record[0] {
+		case '!':
+			label = "!!"
+		case '1':
+			columns = 9
+		case 'u':
+			columns = 11
+		}
+		fields := strings.SplitN(record, " ", columns)
+		if len(fields) != columns {
+			return ArchivePreview{}, fmt.Errorf("无法读取改动记录 %q", record)
+		}
+		if columns > 2 {
+			label = strings.ReplaceAll(fields[1], ".", " ")
+		}
+		path := fields[columns-1]
+		preview.Dirty = append(preview.Dirty, fmt.Sprintf("%s %q", label, path))
+		paths = append(paths, path)
+		listed[path] = true
+	}
+	tracked, err := gitWrite(ctx, m.Worktree, "ls-files", "-v", "-z")
+	if err != nil {
+		return ArchivePreview{}, err
+	}
+	for record := range strings.SplitSeq(tracked, "\x00") {
+		// Lowercase means assume-unchanged. S/s means skip-worktree.
+		if len(record) < 3 || (record[0] != 'S' && (record[0] < 'a' || record[0] > 'z')) {
+			continue
+		}
+		path := record[2:]
+		if listed[path] {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(m.Worktree, path)); errors.Is(err, os.ErrNotExist) && (record[0] == 'S' || record[0] == 's') {
+			continue // Sparse checkouts normally omit skip-worktree files.
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return ArchivePreview{}, err
+		}
+		preview.Dirty = append(preview.Dirty, fmt.Sprintf("需核对 %q", path))
+		paths = append(paths, path)
+		listed[path] = true
+		fmt.Fprintf(digest, "%s\x00", record)
+	}
+	for _, path := range paths {
+		root := filepath.Join(m.Worktree, path)
+		if err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
+			if file == root && errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintln(digest, "missing")
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(digest, "%q %o\n", file, info.Mode())
+			switch {
+			case info.IsDir():
+				return nil
+			case info.Mode()&os.ModeSymlink != 0:
+				target, err := os.Readlink(file)
+				fmt.Fprintf(digest, "%q\n", target)
+				return err
+			case info.Mode().IsRegular():
+				f, err := os.Open(file)
+				if err != nil {
+					return err
+				}
+				defer f.Close()
+				content := sha256.New()
+				if _, err := io.Copy(content, f); err != nil {
+					return err
+				}
+				digest.Write(content.Sum(nil))
+				return nil
+			default:
+				return fmt.Errorf("无法核对文件 %q", file)
+			}
+		}); err != nil {
+			return ArchivePreview{}, err
+		}
+	}
+	preview.Revision = hex.EncodeToString(digest.Sum(nil))
+	return preview, nil
+}
+
+// ArchiveManaged 将 worktree 移到旁边的归档目录。有改动时需确认当前预览版本。
+func (c *Core) ArchiveManaged(ctx context.Context, id string, force bool, revision string) (ArchivePreview, error) {
 	m, err := c.managed(ctx, id)
 	if err != nil {
-		return nil, err
+		return ArchivePreview{}, err
 	}
 	if m.State == "running" || m.State == "starting" {
-		return nil, fmt.Errorf("%w: 请先停止会话再归档", ErrConflict)
+		return ArchivePreview{}, fmt.Errorf("%w: 请先停止会话再归档", ErrConflict)
 	}
 	if m.State == "archived" {
-		return nil, fmt.Errorf("%w: 已归档", ErrConflict)
+		return ArchivePreview{}, fmt.Errorf("%w: 已归档", ErrConflict)
 	}
 	var common string
 	if err := c.St.R().QueryRowContext(ctx, `SELECT common_dir FROM repos WHERE id=?`, m.RepoID).Scan(&common); err != nil {
-		return nil, err
+		return ArchivePreview{}, err
 	}
+	archiveDir := m.Worktree + ".archived"
+	archived := filepath.Join(archiveDir, filepath.Base(m.Worktree))
+	detail := "retained worktree: " + archived
 	if _, statErr := os.Stat(m.Worktree); statErr == nil {
-		out, err := gitWrite(ctx, m.Worktree, "status", "--porcelain", "--untracked-files=all")
+		preview, err := archivePreview(ctx, m)
 		if err != nil {
-			return nil, fmt.Errorf("检查改动失败：%w", err)
+			return ArchivePreview{}, fmt.Errorf("检查改动失败：%w", err)
 		}
-		if out != "" {
-			dirty = strings.Split(out, "\n")
+		if force && revision != preview.Revision {
+			return preview, fmt.Errorf("%w: 目录改动已更新，请核对后重新确认", ErrConflict)
 		}
-		if len(dirty) > 0 && !force {
-			return dirty, fmt.Errorf("%w: worktree 有 %d 处未提交改动，确认后才能移除", ErrConflict, len(dirty))
+		if len(preview.Dirty) > 0 && !force {
+			return preview, fmt.Errorf("%w: worktree 有 %d 处未提交改动，确认后才能移除", ErrConflict, len(preview.Dirty))
 		}
-		args := []string{"--git-dir=" + common, "worktree", "remove"}
-		if len(dirty) > 0 {
-			args = append(args, "--force")
+		// A save can still arrive after the preview. Move the worktree intact,
+		// including its Git index, so that late writes remain recoverable.
+		if err := os.Mkdir(archiveDir, 0o700); err != nil {
+			return ArchivePreview{}, fmt.Errorf("创建归档目录失败：%w", err)
 		}
-		if _, err := gitWrite(ctx, common, append(args, m.Worktree)...); err != nil {
-			return dirty, fmt.Errorf("移除 worktree 失败：%w", err)
+		if _, err := gitWrite(ctx, common, "--git-dir="+common, "worktree", "move", "--", m.Worktree, archived); err != nil {
+			_ = os.Remove(archiveDir) // Only removes the empty container if the move did not happen.
+			return ArchivePreview{}, fmt.Errorf("移动 worktree 到 %q 失败：%w", archived, err)
+		}
+	} else if errors.Is(statErr, os.ErrNotExist) {
+		if _, err := os.Stat(archived); errors.Is(err, os.ErrNotExist) {
+			detail = "worktree already absent"
+			gitWrite(ctx, common, "--git-dir="+common, "worktree", "prune")
+		} else if err != nil {
+			return ArchivePreview{}, fmt.Errorf("检查归档目录失败：%w", err)
 		}
 	} else {
-		gitWrite(ctx, common, "--git-dir="+common, "worktree", "prune")
-	}
-	detail := "clean"
-	if len(dirty) > 0 {
-		detail = fmt.Sprintf("discarded %d changes (confirmed)", len(dirty))
+		return ArchivePreview{}, fmt.Errorf("检查 worktree 失败：%w", statErr)
 	}
 	changed, err := c.setManagedState(ctx, id, "archived", nil, "", "")
 	if err == nil && changed {
 		err = c.St.Tx(ctx, func(tx *sql.Tx) error { return managedAudit(tx, id, "archive", detail, c.St.NowTS()) })
 	}
-	return dirty, err
+	return ArchivePreview{}, err
 }
 
 // SetTakeover 显式切换“接管输入”，每次切换都写审计。

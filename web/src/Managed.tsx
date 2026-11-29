@@ -78,7 +78,7 @@ export function ManagedPanel({ snap, m, session }: { snap: Snapshot; m: ManagedS
   const [inputStatus, setInputStatus] = useState<'ready' | 'sending' | 'sent' | 'text_unknown' | 'enter_unknown'>('ready')
   const inputGate = useRef<'ready' | 'sending' | 'check'>('ready')
   const needsInputCheck = inputStatus === 'text_unknown' || inputStatus === 'enter_unknown'
-  const [dirty, setDirty] = useState<string[] | null>(null)
+  const [archivePreview, setArchivePreview] = useState<{ dirty: string[]; revision: string; refreshed: boolean } | null>(null)
   const pre = useRef<HTMLPreElement>(null)
   // Snapshot is the authority for input permission; an older screen frame must not override it.
   const takeover = m.takeover
@@ -104,12 +104,15 @@ export function ManagedPanel({ snap, m, session }: { snap: Snapshot; m: ManagedS
     })
   }
   useEffect(() => { if (pre.current) pre.current.scrollTop = pre.current.scrollHeight }, [screen?.text])
-  const archive = (force: boolean) => act.run(async () => {
+  const archive = (revision?: string) => act.run(async () => {
     try {
-      await api.archiveManaged(m.id, force)
-      setDirty(null)
+      await api.archiveManaged(m.id, revision)
+      setArchivePreview(null)
     } catch (e) {
-      if (e instanceof ApiError && Array.isArray(e.data.dirty)) { setDirty(e.data.dirty as string[]); return }
+      if (e instanceof ApiError && e.status === 409 && Array.isArray(e.data.dirty) && typeof e.data.revision === 'string') {
+        setArchivePreview({ dirty: e.data.dirty as string[], revision: e.data.revision, refreshed: !!revision })
+        return
+      }
       throw e
     }
   })
@@ -157,10 +160,15 @@ export function ManagedPanel({ snap, m, session }: { snap: Snapshot; m: ManagedS
         </div>}
       </>}
     </> : m.state !== 'archived' && <div className="managed-ended">
-      <p className="hint">会话已不在运行。退出或停止不代表工作完成；分支 {m.branch} 与提交保留。归档只移除 worktree 目录。</p>
-      {dirty ? <div className="warn-line"><p>worktree 有 {dirty.length} 处未提交改动，归档会丢弃它们：</p><pre className="preview">{dirty.slice(0, 10).join('\n')}{dirty.length > 10 ? '\n…' : ''}</pre>
-        <div className="row"><button className="btn small danger" disabled={act.busy} onClick={() => archive(true)}>确认丢弃改动并归档</button><button className="btn small" onClick={() => setDirty(null)}>取消</button></div></div>
-        : <button className="btn small" disabled={act.busy} onClick={() => archive(false)}>归档（移除 worktree）</button>}
+      <p className="hint">会话已不在运行。退出或停止不代表工作完成。归档会把工作目录移到 {m.worktree}.archived，保留文件、分支和提交。</p>
+      {archivePreview ? <div className="warn-line">
+        {archivePreview.refreshed && <p role="status">目录改动已更新，请核对后重新确认。</p>}
+        {archivePreview.dirty.length > 0 ? <>
+          <p>有 {archivePreview.dirty.length} 处文件需要核对，归档时会保留：</p>
+          <pre className="preview" tabIndex={0} style={{ maxHeight: '12rem', overflowY: 'auto' }}>{archivePreview.dirty.join('\n')}</pre>
+        </> : <p>目录现在没有未提交改动。</p>}
+        <div className="row"><button className="btn small danger" disabled={act.busy} onClick={() => archive(archivePreview.revision)}>确认归档</button><button className="btn small" onClick={() => setArchivePreview(null)}>取消</button></div>
+      </div> : <button className="btn small" disabled={act.busy} onClick={() => archive()}>归档工作目录</button>}
     </div>}
     <ErrorLine msg={act.error} />
   </section>
