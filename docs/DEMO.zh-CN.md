@@ -1,16 +1,16 @@
 # 新版合成演示
 
-对应 v0.3.0-rc.7 试用预发布。服务启动与示例资料合在一个 `steward demo` 命令里；不需要先启动普通服务或单独灌数据。
+对应 v0.3.0-rc.17 试用预发布。服务启动与示例资料合在一个 `steward demo` 命令里；不需要先启动普通服务或单独灌数据。
 
 ## 启动
 
-已安装 v0.3.0-rc.7 的 App 并完成第一次打开时，可以直接用 App 里的程序：
+已安装 v0.3.0-rc.17 的 App 并完成第一次打开时，可以直接用 App 里的程序：
 
 ```sh
 "/Applications/Session Steward.app/Contents/MacOS/steward" demo
 ```
 
-下文的 `bin/steward` 都可以换成这个路径。从源码运行时，构建一次，需要 Go 1.26.5+：
+下文的 `bin/steward` 都可以换成这个路径。从源码运行需要 Go 1.26.5+。首次编译需要联网下载 Go 依赖，依赖已缓存时可离线构建。
 
 ```sh
 go build -o bin/steward ./cmd/steward
@@ -26,6 +26,16 @@ bin/steward demo
 ```sh
 bin/steward demo --no-open
 ```
+
+使用源码版时，保持演示运行，在另一终端执行提示里带 `STEWARD_HOME` 的命令。
+
+如果用 v0.3.0-rc.17 App 执行 `demo --no-open`，请保持演示运行，把引号内的占位文字换成启动终端显示的“演示数据”目录，再在另一终端执行：
+
+```sh
+STEWARD_HOME='终端显示的演示数据目录' "/Applications/Session Steward.app/Contents/MacOS/steward" open
+```
+
+打开浏览器后点顶部“小镇”。
 
 自选端口与数据目录时，使用**尚不存在的绝对路径**；父目录需已存在：
 
