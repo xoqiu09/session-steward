@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -199,5 +201,68 @@ func TestManagedTerminalStreamAndTakeover(t *testing.T) {
 	code, b = panelReq(t, ts, "GET", "/api/managed/"+m.ID+"/audit", nil)
 	if code != 200 || !strings.Contains(string(b), "takeover_on") || strings.Contains(string(b), "ping-1") {
 		t.Fatalf("审计: %s", b)
+	}
+}
+
+func TestArchiveRevisionRoundTrip(t *testing.T) {
+	h, st := dispatchServer(t, false)
+	dir := t.TempDir()
+	wt := filepath.Join(dir, "tree")
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", dir},
+		{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "synthetic"},
+		{"-C", dir, "worktree", "add", "-qb", "steward/test", wt},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	if err := st.Tx(t.Context(), func(tx *sql.Tx) error {
+		now := st.NowTS()
+		if _, err := tx.Exec(`INSERT INTO repos(id,common_dir,name,created_at) VALUES(1,?,'synthetic',?)`, filepath.Join(dir, ".git"), now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO work_items(id,repo_id,title,created_at,updated_at) VALUES('SYN-1',1,'synthetic',?,?)`, now, now); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO managed_sessions(id,repo_id,agent,command,title,work_item_id,worktree,branch,tmux_name,state,created_at,updated_at) VALUES('test',1,'claude','[]','synthetic','SYN-1',?,'steward/test','test','stopped',?,?)`, wt, now, now)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	save := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(wt, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archive := func(body string, want int) core.ArchivePreview {
+		t.Helper()
+		r := ddo(h, drq{method: "POST", host: localHost, remote: loopPeer, path: "/api/managed/test/archive", cookie: cookieName, value: "pan", body: body})
+		if r.Code != want {
+			t.Fatalf("archive status=%d body=%s", r.Code, r.Body.String())
+		}
+		var data core.ArchivePreview
+		if err := json.Unmarshal(r.Body.Bytes(), &data); err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	save("a.txt")
+	preview := archive("{}", 409)
+	save("b.txt")
+	refreshed := archive(fmt.Sprintf(`{"force":true,"revision":%q}`, preview.Revision), 409)
+	if !slices.Equal(preview.Dirty, []string{`?? "a.txt"`}) || !slices.Equal(refreshed.Dirty, []string{`?? "a.txt"`, `?? "b.txt"`}) || preview.Revision == "" || refreshed.Revision == "" || preview.Revision == refreshed.Revision {
+		t.Fatalf("expected a fresh preview: before=%+v after=%+v", preview, refreshed)
+	}
+	for _, name := range []string{"a.txt", "b.txt"} {
+		data, err := os.ReadFile(filepath.Join(wt, name))
+		if err != nil || string(data) != name {
+			t.Fatalf("file %s missing after old confirmation: %q %v", name, data, err)
+		}
+	}
+	archive(fmt.Sprintf(`{"force":true,"revision":%q}`, refreshed.Revision), 200)
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Fatalf("worktree still at its original path after a matching confirmation: %v", err)
 	}
 }

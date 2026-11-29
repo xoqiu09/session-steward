@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -254,6 +255,70 @@ func TestManagedRejectsUnconfiguredAgentAndNonGit(t *testing.T) {
 	}
 }
 
+func TestLaunchManagedRejectsMissingTargetBranch(t *testing.T) {
+	for _, scenario := range []string{"missing", "same-named tag"} {
+		t.Run(scenario, func(t *testing.T) {
+			c, ft, repo := managedCore(t)
+			ctx := context.Background()
+			var common, target string
+			if err := c.St.R().QueryRowContext(ctx, `SELECT common_dir, target_ref FROM repos WHERE id=?`, repo).Scan(&common, &target); err != nil {
+				t.Fatal(err)
+			}
+			if target != "main" {
+				t.Fatalf("unexpected registered target: %q", target)
+			}
+			dir := filepath.Dir(common)
+			git(t, dir, "branch", "-m", "experiment")
+			commit(t, dir, "experiment.txt")
+			if scenario == "same-named tag" {
+				git(t, dir, "tag", "main")
+			}
+			m, err := c.LaunchManaged(ctx, LaunchInput{RepoID: repo, Agent: "claude", Title: "合成启动任务"})
+			if m != nil {
+				_, fileErr := os.Stat(filepath.Join(m.Worktree, "experiment.txt"))
+				t.Errorf("started despite missing main branch: experiment.txt present=%t", fileErr == nil)
+			}
+			if !errors.Is(err, ErrBadRequest) || !strings.Contains(err.Error(), "找不到目标分支") || !strings.Contains(err.Error(), "main") {
+				t.Errorf("expected a clear missing-main error, got %v", err)
+			}
+			var items, sessions int
+			if err := c.St.R().QueryRowContext(ctx, `SELECT (SELECT count(*) FROM work_items), (SELECT count(*) FROM managed_sessions)`).Scan(&items, &sessions); err != nil {
+				t.Fatal(err)
+			}
+			if items != 0 || sessions != 0 || len(ft.starts) != 0 {
+				t.Errorf("created %d work items, %d sessions, %d agent starts", items, sessions, len(ft.starts))
+			}
+			if _, err := os.Stat(c.WorktreeRoot); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("worktree root should not be created: %v", err)
+			}
+			if branches := git(t, dir, "branch", "--list", "steward/*"); branches != "" {
+				t.Errorf("unexpected managed branches: %s", branches)
+			}
+		})
+	}
+}
+
+func TestLaunchManagedReportsTargetLookupFailure(t *testing.T) {
+	c, ft, repo := managedCore(t)
+	ctx := context.Background()
+	var common string
+	if err := c.St.R().QueryRowContext(ctx, `SELECT common_dir FROM repos WHERE id=?`, repo).Scan(&common); err != nil {
+		t.Fatal(err)
+	}
+	// The branch exists, but its object is unreadable by Git.
+	ref := filepath.Join(common, "refs", "heads", "main")
+	if err := os.WriteFile(ref, []byte(strings.Repeat("1", 40)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, err := c.LaunchManaged(ctx, LaunchInput{RepoID: repo, Agent: "claude", Title: "合成启动任务"})
+	if m != nil || len(ft.starts) != 0 {
+		t.Fatal("started despite the target lookup failure")
+	}
+	if !errors.Is(err, ErrBadRequest) || !strings.Contains(err.Error(), "git show-ref: bad ref") || strings.Contains(err.Error(), "找不到目标分支") {
+		t.Fatalf("expected the Git lookup failure, got %v", err)
+	}
+}
+
 func TestManagedReconcileAndStopDoNotCompleteWork(t *testing.T) {
 	c, ft, repo := managedCore(t)
 	ctx := context.Background()
@@ -324,7 +389,7 @@ func TestArchiveRequiresConfirmationForDirtyWorktree(t *testing.T) {
 	ctx := context.Background()
 	clean, _ := c.LaunchManaged(ctx, LaunchInput{RepoID: repo, Agent: "claude", Title: "clean"})
 	dirty, _ := c.LaunchManaged(ctx, LaunchInput{RepoID: repo, Agent: "claude", Title: "dirty"})
-	if _, err := c.ArchiveManaged(ctx, clean.ID, false); !errors.Is(err, ErrConflict) {
+	if _, err := c.ArchiveManaged(ctx, clean.ID, false, ""); !errors.Is(err, ErrConflict) {
 		t.Fatalf("运行中不能归档: %v", err)
 	}
 	for _, m := range []*ManagedSession{clean, dirty} {
@@ -332,32 +397,188 @@ func TestArchiveRequiresConfirmationForDirtyWorktree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	os.WriteFile(filepath.Join(dirty.Worktree, "notes.txt"), []byte("合成改动"), 0o644)
-	if _, err := c.ArchiveManaged(ctx, clean.ID, false); err != nil {
+	if err := os.WriteFile(filepath.Join(dirty.Worktree, "notes.txt"), []byte("合成改动"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dirty.Worktree, "add", "notes.txt")
+	if _, err := c.ArchiveManaged(ctx, clean.ID, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(clean.Worktree); !os.IsNotExist(err) {
 		t.Fatal("干净的 worktree 应被移除")
 	}
-	files, err := c.ArchiveManaged(ctx, dirty.ID, false)
-	if !errors.Is(err, ErrConflict) || len(files) != 1 {
-		t.Fatalf("有改动应要求确认: %v %v", files, err)
+	preview, err := c.ArchiveManaged(ctx, dirty.ID, false, "")
+	if !errors.Is(err, ErrConflict) || len(preview.Dirty) != 1 || preview.Revision == "" {
+		t.Fatalf("有改动应要求确认: %v %v", preview, err)
 	}
 	if _, err := os.Stat(dirty.Worktree); err != nil {
 		t.Fatal("未确认前不能移除有改动的 worktree")
 	}
-	if _, err := c.ArchiveManaged(ctx, dirty.ID, true); err != nil {
+	if _, err := c.ArchiveManaged(ctx, dirty.ID, true, ""); !errors.Is(err, ErrConflict) {
+		t.Fatalf("只有 force 的旧请求不能丢弃改动: %v", err)
+	}
+	if _, err := c.ArchiveManaged(ctx, dirty.ID, true, preview.Revision); err != nil {
 		t.Fatal(err)
 	}
-	// 归档只移除目录，分支和提交保留
+	// 归档保留分支和暂存内容。
 	var common string
 	c.St.R().QueryRow(`SELECT common_dir FROM repos WHERE id=?`, repo).Scan(&common)
 	if out, err := exec.Command("git", "--git-dir="+common, "rev-parse", "--verify", dirty.Branch).CombinedOutput(); err != nil {
 		t.Fatalf("分支应保留: %s", out)
 	}
+	archived := filepath.Join(dirty.Worktree+".archived", filepath.Base(dirty.Worktree))
+	if got := strings.TrimSpace(git(t, archived, "show", ":notes.txt")); got != "合成改动" {
+		t.Fatalf("归档应保留暂存内容: %q", got)
+	}
 	audit, _ := c.ManagedAudit(ctx, dirty.ID)
-	if audit[0].Action != "archive" || !strings.Contains(audit[0].Detail, "confirmed") {
+	if len(audit) == 0 || audit[0].Action != "archive" || !strings.Contains(audit[0].Detail, archived) {
 		t.Fatalf("归档审计: %+v", audit)
+	}
+}
+
+func TestArchiveRejectsStaleConfirmation(t *testing.T) {
+	for _, path := range []string{"b.txt", "a.txt"} {
+		t.Run(path, func(t *testing.T) {
+			c, _, repo := managedCore(t)
+			ctx := context.Background()
+			m, err := c.LaunchManaged(ctx, LaunchInput{RepoID: repo, Agent: "claude", Title: "合成归档任务"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.StopManaged(ctx, m.ID); err != nil {
+				t.Fatal(err)
+			}
+			write := func(name, content string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(m.Worktree, name), []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("a.txt", "before")
+			preview, err := c.ArchiveManaged(ctx, m.ID, false, "")
+			if !errors.Is(err, ErrConflict) || len(preview.Dirty) != 1 || !strings.Contains(preview.Dirty[0], "a.txt") || preview.Revision == "" {
+				t.Fatalf("first preview = %v, %v", preview, err)
+			}
+			write(path, "after!")
+			updated, err := c.ArchiveManaged(ctx, m.ID, true, preview.Revision)
+			want := map[string]string{"a.txt": "before"}
+			want[path] = "after!"
+			dirty := []string{`?? "a.txt"`}
+			if path == "b.txt" {
+				dirty = append(dirty, `?? "b.txt"`)
+			}
+			if !errors.Is(err, ErrConflict) || !slices.Equal(updated.Dirty, dirty) || updated.Revision == "" || updated.Revision == preview.Revision {
+				t.Errorf("old confirmation must get a new preview, got %v, %v", updated, err)
+			}
+			for name, content := range want {
+				got, err := os.ReadFile(filepath.Join(m.Worktree, name))
+				if err != nil || string(got) != content {
+					t.Errorf("%s must survive stale confirmation, got %q, %v", name, got, err)
+				}
+			}
+			if !t.Failed() {
+				if _, err := c.ArchiveManaged(ctx, m.ID, true, updated.Revision); err != nil {
+					t.Fatalf("new confirmation should archive the worktree: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestArchivePreservesFileSavedAfterStatus(t *testing.T) {
+	c, _, repo := managedCore(t)
+	ctx := context.Background()
+	m, err := c.LaunchManaged(ctx, LaunchInput{RepoID: repo, Agent: "claude", Title: "合成归档任务"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.StopManaged(ctx, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.Worktree, "a.txt"), []byte("shown"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := c.ArchiveManaged(ctx, m.ID, false, "")
+	if !errors.Is(err, ErrConflict) || !slices.Equal(preview.Dirty, []string{`?? "a.txt"`}) {
+		t.Fatalf("first preview = %v, %v", preview, err)
+	}
+
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := `#!/bin/sh
+if [ "$3" = status ]; then
+  "$STEWARD_TEST_REAL_GIT" "$@" || exit $?
+  printf %s late-save > "$2/b.txt" || exit $?
+  printf %s saved > "$STEWARD_TEST_SAVE_MARKER" || exit $?
+else
+  exec "$STEWARD_TEST_REAL_GIT" "$@"
+fi
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(bin, "saved")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("STEWARD_TEST_REAL_GIT", realGit)
+	t.Setenv("STEWARD_TEST_SAVE_MARKER", marker)
+	_, archiveErr := c.ArchiveManaged(ctx, m.ID, true, preview.Revision)
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("save after status did not run: %v", err)
+	}
+	archived := filepath.Join(m.Worktree+".archived", filepath.Base(m.Worktree))
+	got, err := os.ReadFile(filepath.Join(archived, "b.txt"))
+	if err != nil || string(got) != "late-save" {
+		_, originalErr := os.Stat(filepath.Join(m.Worktree, "b.txt"))
+		t.Fatalf("late save missing from archive: %q (%v), original: %v, archive request: %v", got, err, originalErr, archiveErr)
+	}
+	if archiveErr != nil {
+		t.Fatal(archiveErr)
+	}
+	if _, err := os.Stat(m.Worktree); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("original directory still present: %v", err)
+	}
+}
+
+func TestArchiveRejectsStaleHiddenTrackedFile(t *testing.T) {
+	for _, flag := range []string{"--assume-unchanged", "--skip-worktree"} {
+		t.Run(flag, func(t *testing.T) {
+			c, _, repo := managedCore(t)
+			ctx := context.Background()
+			m, err := c.LaunchManaged(ctx, LaunchInput{RepoID: repo, Agent: "claude", Title: "合成归档任务"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.StopManaged(ctx, m.ID); err != nil {
+				t.Fatal(err)
+			}
+			commit(t, m.Worktree, "config.txt")
+			git(t, m.Worktree, "update-index", flag, "config.txt")
+			if err := os.WriteFile(filepath.Join(m.Worktree, "a.txt"), []byte("shown"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			preview, err := c.ArchiveManaged(ctx, m.ID, false, "")
+			if !errors.Is(err, ErrConflict) || preview.Revision == "" {
+				t.Fatalf("first preview = %v, %v", preview, err)
+			}
+			config := filepath.Join(m.Worktree, "config.txt")
+			if err := os.WriteFile(config, []byte("local settings"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if status := strings.TrimSpace(git(t, m.Worktree, "status", "--porcelain")); status != "?? a.txt" {
+				t.Fatalf("fixture must hide config.txt from git status, got %q", status)
+			}
+			updated, err := c.ArchiveManaged(ctx, m.ID, true, preview.Revision)
+			if !errors.Is(err, ErrConflict) || updated.Revision == "" || updated.Revision == preview.Revision || !slices.Contains(updated.Dirty, `需核对 "config.txt"`) {
+				t.Errorf("expected a refreshed preview including config.txt, got %v, %v", updated, err)
+			}
+			got, err := os.ReadFile(config)
+			if err != nil || string(got) != "local settings" {
+				t.Errorf("local config must survive stale confirmation, got %q, %v", got, err)
+			}
+		})
 	}
 }
 

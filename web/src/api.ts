@@ -119,7 +119,7 @@ export const api = {
   dropMerge: (id: string) => call('POST', `/api/approvals/${id}/drop-merge`),
   launchManaged: (b: { repo_id: number; agent: string; title: string }) => call<ManagedSession>('POST', '/api/managed', b),
   stopManaged: (id: string) => call('POST', `/api/managed/${encodeURIComponent(id)}/stop`),
-  archiveManaged: (id: string, force = false) => call('POST', `/api/managed/${encodeURIComponent(id)}/archive`, { force }),
+  archiveManaged: (id: string, revision?: string) => call('POST', `/api/managed/${encodeURIComponent(id)}/archive`, { force: !!revision, revision }),
   takeover: (id: string, on: boolean) => call('POST', `/api/managed/${encodeURIComponent(id)}/takeover`, { on }),
   sendInput: (id: string, b: { text?: string; key?: string }) => call('POST', `/api/managed/${encodeURIComponent(id)}/input`, b),
   review: (days: number) => call<Review>('GET', `/api/review?days=${days}`),

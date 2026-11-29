@@ -342,6 +342,47 @@ func TestInterruptAndDeliveryNeverMarkHandled(t *testing.T) {
 	}
 }
 
+func TestDispatchUsesLatestDeliveryByOccurrence(t *testing.T) {
+	g := newRig(t)
+	epoch := g.acquire("controller-one")
+	task := g.create("controller-one", epoch, "operation-delivery-order", g.repos[0])
+	ctx := context.Background()
+	at := time.Now().UTC()
+	for _, delivery := range []struct {
+		id, summary string
+		at          time.Time
+	}{
+		{"delivery-new", "仍有一项失败", at.Add(5 * time.Minute)},
+		{"delivery-old", "全部通过", at},
+	} {
+		if _, err := g.c.Ingest(ctx, &event.Event{
+			EventID: delivery.id, SchemaVersion: 1, OccurredAt: delivery.at,
+			Source:    event.Source{Provider: "codex", HostID: "synthetic-host"},
+			SessionID: task.Thread, Cwd: task.Worktree, Kind: event.KindDeliver,
+			WorkTag: task.WorkItemID, Text: delivery.summary,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot, err := g.c.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range snapshot.WorkItems {
+		if item.ID != task.WorkItemID {
+			continue
+		}
+		if item.Brief == nil || item.Brief.DeliverySummary == nil || item.Brief.DeliverySummary.Text != "仍有一项失败" {
+			t.Fatalf("work-item brief must show the newer delivery: %+v", item.Brief)
+		}
+		if got := g.task(task.ID).DeliverySummary; got != "仍有一项失败" {
+			t.Fatalf("dispatch shows %q while the work-item brief shows %q", got, item.Brief.DeliverySummary.Text)
+		}
+		return
+	}
+	t.Fatal("missing dispatched work item")
+}
+
 func approvalRequest(f *fakeRPC, thread, turn, id, command string) {
 	f.emit("item/commandExecution/requestApproval", map[string]any{"threadId": thread, "turnId": turn, "itemId": "item-" + id, "command": command}, id)
 }
