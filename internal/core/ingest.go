@@ -249,12 +249,15 @@ func (c *Core) upsertSession(tx *sql.Tx, e *event.Event, l *locInfo, now string)
 	var id int64
 	var locationAt string
 	occ := store.TS(e.OccurredAt)
+	branchOnly := e.Cwd == "" && e.Branch != ""
 	err := tx.QueryRow(`SELECT id, location_at FROM sessions WHERE host_id=? AND provider=? AND provider_session_id=?`,
 		e.Source.HostID, e.Source.Provider, e.SessionID).Scan(&id, &locationAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		wt := ""
 		if l != nil {
 			wt = l.worktree
+		}
+		if l != nil || branchOnly {
 			locationAt = occ
 		}
 		r, err := tx.Exec(`INSERT INTO sessions(host_id, provider, provider_session_id, client, version, cwd, worktree, branch, repo_id, first_seen_at, location_at, data_source)
@@ -277,6 +280,9 @@ func (c *Core) upsertSession(tx *sql.Tx, e *event.Event, l *locInfo, now string)
 	if l != nil && occ >= locationAt {
 		q += `, cwd=?, worktree=?, branch=?, repo_id=?, location_at=?`
 		args = append(args, e.Cwd, l.worktree, e.Branch, nullInt(repoID), occ)
+	} else if branchOnly && occ >= locationAt {
+		q += `, branch=?, location_at=?`
+		args = append(args, e.Branch, occ)
 	}
 	q += ` WHERE id=?`
 	args = append(args, id)

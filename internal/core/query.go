@@ -208,6 +208,9 @@ func (c *Core) Snapshot(ctx context.Context) (*Snapshot, error) {
 			rows.Close()
 			return nil, err
 		}
+		if s.SuggestedWorkItem != "" && s.SuggestedWorkItem != GuessFromBranch(s.Branch) {
+			s.SuggestedWorkItem = ""
+		}
 		var tool event.Event
 		if json.Unmarshal([]byte(toolBody), &tool) == nil && tool.Preview != "" {
 			s.LastToolPreview, s.LastToolAt = tool.Preview, tool.OccurredAt.UTC().Format(time.RFC3339Nano)

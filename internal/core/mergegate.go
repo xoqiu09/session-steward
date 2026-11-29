@@ -404,7 +404,7 @@ func advanceBranch(ctx context.Context, common, ref, old, new string) error {
 	if st != "" {
 		return fmt.Errorf("%s 检出目录 %s 有未提交改动，未更新；提交或暂存后重试", ref, wt)
 	}
-	_, err = gitWrite(ctx, wt, "merge", "--ff-only", "-q", new)
+	_, err = gitWrite(ctx, wt, "merge", "--ff-only", "--no-overwrite-ignore", "-q", new)
 	return err
 }
 

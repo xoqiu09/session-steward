@@ -91,6 +91,35 @@ func TestCheckedMergePassesAndGitConfirms(t *testing.T) {
 	}
 }
 
+func TestCheckedMergePreservesIgnoredTargetFile(t *testing.T) {
+	c, dir, approval := gateRepo(t, [][]string{{"sh", "-c", "test -f b"}})
+	// The source already tracks b. On main it is an ignored local file.
+	if err := os.WriteFile(filepath.Join(dir, ".git", "info", "exclude"), []byte("/b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "b")
+	const note = "本地验收笔记\n"
+	if err := os.WriteFile(path, []byte(note), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "check-ignore", "b")
+	before := git(t, dir, "rev-parse", "main")
+
+	j := runGate(t, c, approval)
+	if len(j.Checks) != 1 || j.Checks[0].ExitCode != 0 {
+		t.Fatalf("候选检查应通过: %+v", j)
+	}
+	if j.State != "aborted" {
+		t.Errorf("有被忽略的同名文件时应中止合并，实际状态 %q", j.State)
+	}
+	if after := git(t, dir, "rev-parse", "main"); after != before {
+		t.Error("合并中止后 main 应留在原提交")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != note {
+		t.Errorf("本地文件应逐字保留，读到 %q (%v)", got, err)
+	}
+}
+
 func TestCheckedSharedMergeConfirmsAllMembersWithoutAcceptance(t *testing.T) {
 	c, _, selected := gateRepo(t, [][]string{{"true"}})
 	ctx := context.Background()
